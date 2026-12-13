@@ -4,9 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
-  <meta name="theme-color" content="#100d18">
+  <meta name="theme-color" content="#10151c">
   <meta name="description" content="Hades Discord Bot runtime dashboard.">
-  <title>Hades — Command Center</title>
+  <title>Hades Bot — Dashboard</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%E2%98%BE%3C/text%3E%3C/svg%3E">
   <link rel="stylesheet" href="/static/dashboard.css">
   <script src="/static/dashboard.js" defer></script>
@@ -16,22 +16,20 @@
   <div class="app-shell">
     <aside class="sidebar">
       <a class="brand" href="/" aria-label="Hades dashboard home">
-        <span class="brand-mark">H</span>
-        <span class="brand-copy"><strong>HADES</strong><small>THE PUPPET MASTER</small></span>
+        <span class="brand-mark">HD</span>
+        <span class="brand-copy"><strong>HADES</strong><small>DISCORD BOT</small></span>
       </a>
 
-      <div class="side-label">COMMAND CENTER</div>
+      <div class="side-label">WORKSPACE</div>
       <nav class="main-nav" aria-label="Dashboard navigation">
-        <button class="nav-item active" data-view="overview" type="button"><span class="nav-icon">◈</span>Overview</button>
-        <button class="nav-item" data-view="diagnostics" type="button"><span class="nav-icon">⌘</span>Diagnostics</button>
-        <button class="nav-item" data-view="commands" type="button"><span class="nav-icon">✳</span>Commands</button>
-        <button class="nav-item" data-view="logs" type="button"><span class="nav-icon">≋</span>Live logs</button>
+        <button class="nav-item active" data-view="overview" type="button"><span class="nav-icon" aria-hidden="true">01</span>Overview</button>
+        <button class="nav-item" data-view="diagnostics" type="button"><span class="nav-icon" aria-hidden="true">02</span>Diagnostics</button>
+        <button class="nav-item" data-view="commands" type="button"><span class="nav-icon" aria-hidden="true">03</span>Commands</button>
+        <button class="nav-item" data-view="logs" type="button"><span class="nav-icon" aria-hidden="true">04</span>Live logs</button>
       </nav>
 
       <div class="side-bottom">
-        <div class="mini-orb" aria-hidden="true"><span></span></div>
-        <p class="side-quote">“Every stage needs a little mystery.”</p>
-        <span class="side-caption">HADES // AETHER GAZER</span>
+        <span class="side-caption">HADES DISCORD BOT</span>
         <a class="repo-link" href="https://github.com/QWERTY-SAN/Hades-Discord-Bot" target="_blank" rel="noreferrer">GitHub repository <span aria-hidden="true">↗</span></a>
       </div>
     </aside>
@@ -40,7 +38,7 @@
       <header class="topbar">
         <div class="breadcrumbs"><span>HADES</span><span class="crumb-slash">/</span><span id="current-section">Overview</span></div>
         <div class="topbar-right">
-          <span class="read-only stream-state" id="stream-state" data-state="connecting"><span class="lock-dot" id="stream-dot"></span><span id="stream-label">CONNECTING LIVE FEED</span></span>
+          <span class="read-only stream-state" id="stream-state" data-state="connecting"><span class="lock-dot" id="stream-dot"></span><span id="stream-label">CONNECTING</span></span>
           <button class="icon-button" id="refresh-button" type="button" aria-label="Refresh dashboard" title="Refresh dashboard">↻</button>
         </div>
       </header>
@@ -48,46 +46,46 @@
       <section class="view-panel" data-panel="overview">
         <div class="page-heading">
           <div>
-            <p class="eyebrow"><span class="eyebrow-line"></span> THE STAGE IS SET</p>
-            <h1>Command <span>Center</span></h1>
-            <p class="page-subtitle">A quiet look behind the curtain, Administrator.</p>
+            <p class="eyebrow">SERVICE STATUS</p>
+            <h1>Overview</h1>
+            <p class="page-subtitle">Live runtime health, service metrics, and recent activity.</p>
           </div>
           <div class="status-pill" id="connection-status" data-state="loading"><span class="status-pulse"></span><span id="connection-label">Checking connection</span></div>
         </div>
 
         <section class="hero-card" aria-label="Hades runtime status">
           <div class="hero-copy">
-            <div class="hero-overline"><span class="tiny-star">✦</span> HADES DISCORD BOT <span class="hero-version" id="hero-version">VERSION —</span></div>
-            <h2 id="hero-title">The curtain is rising.</h2>
-            <p id="hero-description">Checking the stage, its lights, and the Discord connection.</p>
+            <div class="hero-overline">HADES DISCORD BOT <span class="hero-version" id="hero-version">VERSION —</span></div>
+            <h2 id="hero-title">Checking service status</h2>
+            <p id="hero-description">Loading runtime health and Discord gateway state.</p>
             <div class="hero-meta">
-              <span class="hero-meta-icon">◷</span><span>Uptime</span><strong id="hero-uptime">—</strong>
+              <span class="hero-meta-icon" aria-hidden="true"></span><span>Uptime</span><strong id="hero-uptime">—</strong>
               <span class="meta-divider"></span>
-              <span class="hero-meta-icon">⌁</span><span>Guilds</span><strong id="hero-guilds">—</strong>
+              <span class="hero-meta-icon" aria-hidden="true"></span><span>Guilds</span><strong id="hero-guilds">—</strong>
             </div>
           </div>
-          <div class="hero-runtime" aria-hidden="true"><span class="runtime-rule"></span><span>LIVE<br>RUNTIME</span><span class="runtime-mark">H</span></div>
+          <div class="hero-runtime" aria-hidden="true"><span>RUNTIME</span><strong>LIVE</strong></div>
         </section>
 
         <div class="section-title">
-          <div><p class="eyebrow">RUNTIME TELEMETRY</p><h2>At a glance</h2></div>
+          <div><p class="eyebrow">SERVICE METRICS</p><h2>Current activity</h2></div>
           <span class="last-updated">Updated <time id="last-updated">—</time></span>
         </div>
         <div class="stats-grid">
           <article class="stat-card">
-            <div class="stat-top"><span class="stat-icon icon-violet">⌁</span><span class="stat-label">Discord guilds</span></div>
+            <div class="stat-top"><span class="stat-icon icon-violet">01</span><span class="stat-label">Discord guilds</span></div>
             <div class="stat-value" id="stat-guilds">—</div><div class="stat-foot"><span class="tiny-status"></span> Connected servers</div>
           </article>
           <article class="stat-card">
-            <div class="stat-top"><span class="stat-icon icon-gold">✦</span><span class="stat-label">Messages seen</span></div>
+            <div class="stat-top"><span class="stat-icon icon-gold">02</span><span class="stat-label">Messages seen</span></div>
             <div class="stat-value" id="stat-messages">—</div><div class="stat-foot">Since this process started</div>
           </article>
           <article class="stat-card">
-            <div class="stat-top"><span class="stat-icon icon-rose">✧</span><span class="stat-label">AI requests</span></div>
+            <div class="stat-top"><span class="stat-icon icon-rose">03</span><span class="stat-label">AI requests</span></div>
             <div class="stat-value" id="stat-requests">—</div><div class="stat-foot">Requests sent to the AI layer</div>
           </article>
           <article class="stat-card">
-            <div class="stat-top"><span class="stat-icon icon-green">✓</span><span class="stat-label">Success rate</span></div>
+            <div class="stat-top"><span class="stat-icon icon-green">04</span><span class="stat-label">Success rate</span></div>
             <div class="stat-value" id="stat-success-rate">—</div><div class="stat-foot"><span id="stat-success-count">— successes</span> · <span id="stat-failure-count">— failures</span></div>
           </article>
         </div>
@@ -95,23 +93,23 @@
         <div class="content-grid">
           <section class="panel provider-panel">
             <div class="panel-heading">
-              <div><p class="eyebrow">AI ROUTING</p><h2>Provider sequence</h2></div>
+              <div><p class="eyebrow">AI ROUTING</p><h2>Provider configuration</h2></div>
               <span class="config-tag">CONFIGURED</span>
             </div>
-            <p class="panel-description">Requests follow this order when a provider fails. This shows configuration, not a live API test.</p>
+            <p class="panel-description">Requests follow this order when a provider fails. This is configuration data, not a live API test.</p>
             <div class="provider-list">
               <div class="provider-row">
-                <span class="provider-step">01</span><span class="provider-symbol gemini-symbol">✦</span>
+                <span class="provider-step">01</span><span class="provider-symbol gemini-symbol">G</span>
                 <div class="provider-details"><strong id="gemini-primary-model">Gemini 3.5 Flash-Lite</strong><small>Primary model</small></div><span class="provider-tag primary">PRIMARY</span><span class="provider-last-used" id="primary-last-used" hidden>LAST USED</span>
               </div>
               <div class="provider-connector"></div>
               <div class="provider-row">
-                <span class="provider-step">02</span><span class="provider-symbol gemini-symbol">✧</span>
+                <span class="provider-step">02</span><span class="provider-symbol gemini-symbol">G</span>
                 <div class="provider-details"><strong id="gemini-fallback-model">Gemini 3.1 Flash-Lite</strong><small>Gemini fallback</small></div><span class="provider-tag fallback">FALLBACK</span><span class="provider-last-used" id="gemini-fallback-last-used" hidden>LAST USED</span>
               </div>
               <div class="provider-connector"></div>
               <div class="provider-row">
-                <span class="provider-step">03</span><span class="provider-symbol groq-symbol">ϟ</span>
+                <span class="provider-step">03</span><span class="provider-symbol groq-symbol">Q</span>
                 <div class="provider-details"><strong>Groq</strong><small id="groq-model">llama-3.3-70b-versatile</small></div><span class="provider-tag final">FINAL</span><span class="provider-last-used" id="groq-last-used" hidden>LAST USED</span>
               </div>
             </div>
@@ -124,7 +122,7 @@
           </section>
 
           <section class="panel activity-panel">
-            <div class="panel-heading"><div><p class="eyebrow">PROCESS DETAILS</p><h2>Runtime snapshot</h2></div><span class="panel-corner">⌘</span></div>
+            <div class="panel-heading"><div><p class="eyebrow">SERVICE DETAILS</p><h2>Runtime information</h2></div><span class="panel-corner">SYS</span></div>
             <div class="detail-list">
               <div class="detail-row"><span>Discord identity</span><strong id="discord-user">Waiting for Discord…</strong></div>
               <div class="detail-row"><span>Runtime</span><strong id="runtime-name">—</strong></div>
@@ -136,12 +134,12 @@
             <button class="text-button" type="button" data-open-view="diagnostics">View diagnostics <span aria-hidden="true">→</span></button>
           </section>
         </div>
-        <footer class="footer-note"><span>✦</span> A measured glance at the machinery. Your secrets stay in environment variables.</footer>
+        <footer class="footer-note">Read-only runtime telemetry. Credentials are not displayed.</footer>
       </section>
 
       <section class="view-panel" data-panel="diagnostics" hidden>
         <div class="page-heading compact-heading">
-          <div><p class="eyebrow"><span class="eyebrow-line"></span> BEHIND THE CURTAIN</p><h1>System <span>Diagnostics</span></h1><p class="page-subtitle">Runtime information and service endpoints. No credentials are displayed here.</p></div>
+          <div><p class="eyebrow">SYSTEM STATUS</p><h1>Diagnostics</h1><p class="page-subtitle">Runtime information and service endpoints. Credentials are not displayed.</p></div>
           <div class="status-pill" id="diagnostics-status" data-state="loading"><span class="status-pulse"></span><span id="diagnostics-label">Checking</span></div>
         </div>
         <div class="diagnostics-grid">
@@ -150,12 +148,12 @@
           <article class="panel diagnostic-card wide-card"><p class="eyebrow">RECENT ERROR</p><h2 id="error-title">No reported error</h2><p id="error-description">The process has not reported an error since the last successful state update.</p><div class="warning-box" id="error-box" hidden><span aria-hidden="true">!</span><span id="error-message"></span></div></article>
           <article class="panel diagnostic-card wide-card"><p class="eyebrow">HTTP ENDPOINTS</p><h2>Service checks</h2><p>Open an endpoint to inspect the response in JSON.</p><div class="endpoint-list"><a href="/health" target="_blank" rel="noreferrer"><span class="endpoint-method">GET</span><span><strong>/health</strong><small>Process liveness</small></span><span class="endpoint-arrow">↗</span></a><a href="/ready" target="_blank" rel="noreferrer"><span class="endpoint-method">GET</span><span><strong>/ready</strong><small>Discord readiness</small></span><span class="endpoint-arrow">↗</span></a><a href="/api/status" target="_blank" rel="noreferrer"><span class="endpoint-method">GET</span><span><strong>/api/status</strong><small>Dashboard status data</small></span><span class="endpoint-arrow">↗</span></a></div></article>
         </div>
-        <footer class="footer-note"><span>✦</span> Readiness is separate from process liveness. A reconnecting Discord session can leave the process alive.</footer>
+        <footer class="footer-note">Readiness and process liveness are separate. Discord can reconnect while the web process remains available.</footer>
       </section>
 
       <section class="view-panel" data-panel="logs" hidden>
         <div class="logs-heading">
-          <div><p class="eyebrow"><span class="eyebrow-line"></span> OPERATIONS</p><h1>Live <span>Logs</span></h1><p class="page-subtitle">A bounded stream of operational events from the current process.</p></div>
+          <div><p class="eyebrow">SERVICE EVENTS</p><h1>Live logs</h1><p class="page-subtitle">Operational events emitted by the current process.</p></div>
           <div class="logs-heading-status"><span class="live-indicator" id="logs-stream-indicator"></span><span id="logs-stream-label">Waiting for live feed</span></div>
         </div>
         <div class="logs-summary">
@@ -178,7 +176,7 @@
           </div>
           <div class="logs-table-head"><span>TIME</span><span>LEVEL</span><span>SOURCE</span><span>EVENT</span></div>
           <div class="logs-list" id="logs-list" role="log" aria-live="polite" aria-relevant="additions text">
-            <div class="logs-empty"><span class="empty-mark">≋</span><strong>Waiting for events</strong><p>Runtime and provider events will appear here as they happen.</p></div>
+            <div class="logs-empty"><strong>Waiting for events</strong><p>Runtime and provider events will appear here as they happen.</p></div>
           </div>
           <div class="logs-footer"><span id="logs-tail-status">Live stream enabled</span><button class="text-button" type="button" id="logs-scroll-bottom">Scroll to latest ↓</button></div>
         </div>
@@ -187,11 +185,11 @@
 
       <section class="view-panel" data-panel="commands" hidden>
         <div class="page-heading compact-heading">
-          <div><p class="eyebrow"><span class="eyebrow-line"></span> YOUR NEXT CUE</p><h1>Command <span>Reference</span></h1><p class="page-subtitle">The essentials for speaking with Hades in Discord.</p></div>
+          <div><p class="eyebrow">BOT COMMANDS</p><h1>Command reference</h1><p class="page-subtitle">Available commands and their purpose.</p></div>
         </div>
         <div class="command-toolbar"><div><p class="eyebrow">PREFIX</p><div class="prefix-chip">h!</div></div><p>Use these commands in a channel where Hades can read and reply. Click a command to copy it.</p></div>
         <div class="command-grid">
-          <button class="command-card" data-command="h!hades " type="button"><span class="command-icon">✦</span><span class="command-copy"><strong>h!hades <em>&lt;message&gt;</em></strong><small>Talk to Hades directly</small></span><span class="copy-mark">⧉</span></button>
+          <button class="command-card" data-command="h!hades " type="button"><span class="command-icon">✦</span><span class="command-copy"><strong>h!hades <em>&lt;message&gt;</em></strong><small>Talk to Hades directly</small></span><span class="copy-mark">COPY</span></button>
           <button class="command-card" data-command="h!ask " type="button"><span class="command-icon">✧</span><span class="command-copy"><strong>h!ask <em>&lt;message&gt;</em></strong><small>Alias for the Hades command</small></span><span class="copy-mark">⧉</span></button>
           <button class="command-card" data-command="h!reset" type="button"><span class="command-icon">↺</span><span class="command-copy"><strong>h!reset</strong><small>Reset this conversation's memory</small></span><span class="copy-mark">⧉</span></button>
           <button class="command-card" data-command="h!memory" type="button"><span class="command-icon">◉</span><span class="command-copy"><strong>h!memory</strong><small>Inspect memory status</small></span><span class="copy-mark">⧉</span></button>
@@ -202,7 +200,7 @@
           <button class="command-card" data-command="h!hadeshelp" type="button"><span class="command-icon">?</span><span class="command-copy"><strong>h!hadeshelp</strong><small>Show bot help in Discord</small></span><span class="copy-mark">⧉</span></button>
         </div>
         <div class="command-tip"><span>ⓘ</span><p><strong>Also works:</strong> mention Hades, DM her, or reply directly to one of her messages. The web dashboard itself is read-only; it does not send Discord messages or change bot settings.</p></div>
-        <footer class="footer-note"><span>✦</span> The most interesting conversations rarely need a command. Simply speak to her.</footer>
+        <footer class="footer-note">Commands can be copied directly into a Discord channel.</footer>
       </section>
 
       <div class="toast" id="toast" role="status" aria-live="polite"></div>

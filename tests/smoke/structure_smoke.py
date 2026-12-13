@@ -18,6 +18,12 @@ EXPECTED = [
 missing = [str(p.relative_to(ROOT)) for p in EXPECTED if not p.exists()]
 assert not missing, missing
 
+bot_source = (ROOT / "hades_bot" / "bot.py").read_text(encoding="utf-8")
+assert "SPECIAL_OK_USER_ID" not in bot_source
+assert "1387001030797164618" not in bot_source
+assert "support_trigger" not in bot_source
+assert not (ROOT / "hades_bot" / "core" / "support_trigger.py").exists()
+
 text = (ROOT / "hades_bot" / "media" / "media.py").read_text(encoding="utf-8")
 assert "content=entry.url" not in text
 assert "embed.set_image(url=url)" in text

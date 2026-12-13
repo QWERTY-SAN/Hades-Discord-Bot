@@ -13,17 +13,12 @@ from .ai.gemini_client import AIServiceError, GeminiService, UnsafeModelOutputEr
 from .config import SETTINGS
 from .core.memory import ConversationMemory
 from .core.scope import is_hades_scope_allowed, scope_block_reason
-from .core.support_trigger import is_mental_breakdown_trigger
 from .core.utils import CooldownManager, sanitize_model_output, split_message, strip_bot_mentions
 from .media.media import HadesMedia
 from .web import record_dashboard_log, record_runtime_metric, set_runtime_error, update_discord_state
 
 logger = logging.getLogger("hades-bot")
 ALLOWED_MENTIONS = discord.AllowedMentions.none()
-
-# Automatically react to short acknowledgements from this specific user using Gemini.
-SPECIAL_OK_USER_ID = 1387001030797164618
-SPECIAL_ACKNOWLEDGEMENTS = frozenset({"ok", "k", "okay"})
 
 SCOPE_FALLBACKS = (
     "Mm. That is not quite a subject I care to entertain, Administrator. Bring me something from Aether Gazer—or simply talk to me.",
@@ -60,7 +55,6 @@ class HadesBot(commands.Bot):
             max_concurrent_requests=SETTINGS.max_concurrent_requests,
         )
         self.cooldowns = CooldownManager(SETTINGS.user_cooldown)
-        self.support_cooldowns = CooldownManager(30.0)
         self.media = HadesMedia()
         self._rng = random.SystemRandom()
 
@@ -119,8 +113,6 @@ class HadesBot(commands.Bot):
         trigger: str = "mention",
         *,
         direct_reply: bool = False,
-        support_trigger: bool = False,
-        acknowledgement_trigger: bool = False,
     ) -> None:
         record_runtime_metric("messages_seen")
         content = content.strip()
@@ -141,7 +133,7 @@ class HadesBot(commands.Bot):
 
         key = self.conversation_key(message)
         has_history = await self.hades_chat.memory.has_history(key)
-        if not (support_trigger or acknowledgement_trigger) and not is_hades_scope_allowed(
+        if not is_hades_scope_allowed(
             content, has_history=has_history, direct_reply=direct_reply
         ):
             record_runtime_metric("scope_blocks")
@@ -153,7 +145,7 @@ class HadesBot(commands.Bot):
             await self.send_chunks(message, refusal)
             return
 
-        remaining = 0.0 if support_trigger else await self.cooldowns.try_acquire(key)
+        remaining = await self.cooldowns.try_acquire(key)
         if remaining > 0:
             await message.reply(
                 f"Patience, Administrator. Wait `{remaining:.1f}s`.",
@@ -166,12 +158,7 @@ class HadesBot(commands.Bot):
         record_dashboard_log("INFO", "AI request accepted", source="discord")
         try:
             async with message.channel.typing():
-                if acknowledgement_trigger:
-                    reply = await self.hades_chat.ask(
-                        key, content, acknowledgement_reaction=True
-                    )
-                else:
-                    reply = await self.hades_chat.ask(key, content)
+                reply = await self.hades_chat.ask(key, content)
             reply = sanitize_model_output(reply)
             if not reply:
                 record_runtime_metric("ai_failures")
@@ -245,7 +232,6 @@ class HadesBot(commands.Bot):
     async def cooldown_maintenance_loop(self) -> None:
         try:
             await self.cooldowns.prune()
-            await self.support_cooldowns.prune()
         except Exception:
             logger.exception("Cooldown cleanup failed; the loop will continue.")
             set_runtime_error("cooldown cleanup failed")
@@ -258,45 +244,9 @@ class HadesBot(commands.Bot):
         if message.author.bot:
             return
 
-        # This account must interact with Hades in server channels, not DMs.
-        # Ignore its DMs entirely, including prefix commands.
-        if message.author.id == SPECIAL_OK_USER_ID and isinstance(
-            message.channel, (discord.DMChannel, discord.GroupChannel)
-        ):
-            return
-
         await self.process_commands(message)
         content = message.content or ""
         if content.startswith(SETTINGS.bot_prefix):
-            return
-
-        # Special case: let Gemini react to this user's short acknowledgements.
-        # Only exact "ok", "k", and "okay" messages match after normalization.
-        if message.author.id == SPECIAL_OK_USER_ID:
-            acknowledgement = content.strip().casefold().strip(" \t\r\n.!?…")
-            if acknowledgement in SPECIAL_ACKNOWLEDGEMENTS:
-                await self.handle_ai_message(
-                    message,
-                    content.strip(),
-                    trigger="special_acknowledgement",
-                    acknowledgement_trigger=True,
-                )
-                return
-
-        # This one keyword trigger is intentionally limited to the requested channel.
-        # A separate cooldown prevents repeated phrase spam without using the normal
-        # chat cooldown, which could otherwise replace a supportive reply with "wait".
-        if is_mental_breakdown_trigger(getattr(message.channel, "id", None), content):
-            support_key = f"support:channel:{message.channel.id}:user:{message.author.id}"
-            if await self.support_cooldowns.try_acquire(support_key) > 0:
-                return
-            clean_content = strip_bot_mentions(content, self.user.id if self.user else 0)
-            await self.handle_ai_message(
-                message,
-                clean_content,
-                trigger="support_keyword",
-                support_trigger=True,
-            )
             return
 
         private = isinstance(message.channel, (discord.DMChannel, discord.GroupChannel))

@@ -324,7 +324,7 @@
       showToast("Copied command to clipboard.");
       window.setTimeout(() => {
         button.classList.remove("copied");
-        if (mark) mark.textContent = "⧉";
+        if (mark) mark.textContent = "COPY";
       }, 1600);
     } catch {
       showToast("Copy was blocked by the browser. Select the command manually.");
