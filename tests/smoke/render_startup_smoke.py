@@ -42,7 +42,9 @@ assert "record_dashboard_log" in web_source
 assert "LOG_BUFFER_SIZE = 300" in web_source
 assert 'app.router.add_static(' in web_source and '"/static/"' in web_source
 assert 'Content-Security-Policy' in web_source
-assert "Command Center" in dashboard
+assert "<title>Hades Bot — Dashboard</title>" in dashboard
+assert "SERVICE STATUS" in dashboard
+assert "<h1>Overview</h1>" in dashboard
 assert 'data-panel="overview"' in dashboard
 assert 'data-panel="diagnostics"' in dashboard
 assert 'data-panel="commands"' in dashboard
