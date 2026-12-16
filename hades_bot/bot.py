@@ -179,6 +179,7 @@ class HadesBot(commands.Bot):
                 scope=scope,
                 retry_after=retry_after,
                 resource_key=resource_key,
+                global_limit=global_limit,
             )
             logger.error(
                 "Discord API %s rate-limit circuit opened for %.1fs after HTTP 429 "
