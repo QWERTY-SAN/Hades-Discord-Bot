@@ -37,6 +37,7 @@ class Settings:
     knowledge_context_max_chars: int = 9000
     user_cooldown: float = 2.0
     discord_send_interval_seconds: float = 0.35
+    discord_channel_send_interval_seconds: float = 1.05
     max_concurrent_requests: int = 3
     max_queue_wait: float = 20.0
     request_timeout: float = 45.0
@@ -114,6 +115,7 @@ SETTINGS = Settings(
     knowledge_context_max_chars=max(2000, _int("KNOWLEDGE_CONTEXT_MAX_CHARS", 9000)),
     user_cooldown=max(0.0, _float("USER_COOLDOWN", 2.0)),
     discord_send_interval_seconds=min(2.0, max(0.1, _float("DISCORD_SEND_INTERVAL_SECONDS", 0.35))),
+    discord_channel_send_interval_seconds=min(3.0, max(0.2, _float("DISCORD_CHANNEL_SEND_INTERVAL_SECONDS", 1.05))),
     max_concurrent_requests=max(1, _int("MAX_CONCURRENT_REQUESTS", 3)),
     max_queue_wait=max(1.0, _float("MAX_QUEUE_WAIT", 20.0)),
     request_timeout=max(5.0, _float("REQUEST_TIMEOUT", 45.0)),
