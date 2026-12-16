@@ -14,6 +14,7 @@ from .ai.chat import HadesChat
 from .ai.gemini_client import AIServiceError, GeminiService, UnsafeModelOutputError
 from .config import SETTINGS
 from .core.memory import ConversationMemory
+from .core.discord_rate_limits import DiscordRateLimitGuard
 from .core.scope import is_hades_scope_allowed, scope_block_reason
 from .core.utils import CooldownManager, sanitize_model_output, split_message, strip_bot_mentions
 from .media.media import HadesMedia
@@ -35,6 +36,11 @@ EMPTY_CALL_RESPONSES = (
     "What is it? 🕯️",
     "I'm listening. 🌙",
 )
+
+
+def _discord_resource_key(message: discord.Message) -> str | None:
+    channel_id = getattr(getattr(message, "channel", None), "id", None)
+    return str(channel_id) if channel_id is not None else None
 
 
 class HadesBot(commands.Bot):
@@ -60,9 +66,10 @@ class HadesBot(commands.Bot):
         self.media = HadesMedia()
         self._rng = random.SystemRandom()
         self._discord_send_lock = asyncio.Lock()
-        self._discord_api_blocked_until = 0.0
-        self._discord_send_interval = SETTINGS.discord_send_interval_seconds
-        self._discord_next_send_at = 0.0
+        self._discord_rate_limits = DiscordRateLimitGuard(
+            global_send_interval_seconds=SETTINGS.discord_send_interval_seconds,
+            channel_send_interval_seconds=SETTINGS.discord_channel_send_interval_seconds,
+        )
         self._reply_lookup_cache: dict[int, tuple[float, bool]] = {}
         self._cooldown_notice_at: dict[str, float] = {}
 
@@ -85,14 +92,24 @@ class HadesBot(commands.Bot):
         guild_id = message.guild.id if message.guild else "no-guild"
         return f"guild:{guild_id}:channel:{message.channel.id}:user:{message.author.id}"
 
-    async def send_chunks(self, message: discord.Message, text: str, *, attach_auto_media: bool = False, trigger: str = "mention") -> None:
+    async def send_chunks(
+        self,
+        message: discord.Message,
+        text: str,
+        *,
+        attach_auto_media: bool = False,
+        trigger: str = "mention",
+    ) -> bool:
         chunks = split_message(text)
         media_embed = None
         if attach_auto_media and self.media.should_auto_send_media(message, trigger):
             media_embed = self.media.choose_auto_media_embed(message)
+        resource_key = _discord_resource_key(message)
         for index, chunk in enumerate(chunks):
-            if not await self._wait_for_discord_send_slot("chunked reply"):
-                return
+            if not await self._wait_for_discord_send_slot(
+                "chunked reply", resource_key=resource_key
+            ):
+                return False
             if index == 0:
                 await message.reply(
                     chunk,
@@ -103,34 +120,52 @@ class HadesBot(commands.Bot):
                 self.media.record_auto_media_sent(message, media_embed)
             else:
                 await message.channel.send(chunk, allowed_mentions=ALLOWED_MENTIONS)
+            self._discord_rate_limits.record_success(resource_key)
+        return True
 
-    async def _wait_for_discord_send_slot(self, action: str) -> bool:
-        """Pace bot-controlled Discord API requests under the shared lock."""
-        if not self._discord_send_allowed(action):
+    async def _wait_for_discord_send_slot(
+        self,
+        action: str,
+        *,
+        resource_key: str | int | None = None,
+    ) -> bool:
+        """Pace Discord requests globally and per channel while respecting open circuits."""
+        if not self._discord_send_allowed(action, resource_key=resource_key):
             return False
 
-        delay = self._discord_next_send_at - time.monotonic()
+        delay = self._discord_rate_limits.pacing_delay(resource_key)
         if delay > 0:
             await asyncio.sleep(delay)
 
-        # A 429 may have opened the shared circuit while this coroutine slept.
-        if not self._discord_send_allowed(action):
+        # Another request may have opened a circuit while this coroutine slept.
+        if not self._discord_send_allowed(action, resource_key=resource_key):
             return False
-        self._discord_next_send_at = time.monotonic() + self._discord_send_interval
+        self._discord_rate_limits.reserve_slot(resource_key)
         return True
 
-    def _discord_send_allowed(self, action: str) -> bool:
-        remaining = self._discord_api_blocked_until - time.monotonic()
+    def _discord_send_allowed(
+        self,
+        action: str,
+        *,
+        resource_key: str | int | None = None,
+    ) -> bool:
+        remaining = self._discord_rate_limits.remaining(resource_key)
         if remaining > 0:
             logger.debug(
-                "Skipping Discord %s while the API cooldown is active (%.1fs remaining).",
+                "Skipping Discord %s while its rate-limit circuit is active (%.1fs remaining).",
                 action,
                 remaining,
             )
             return False
         return True
 
-    def _log_discord_http_failure(self, action: str, exc: discord.HTTPException) -> None:
+    def _log_discord_http_failure(
+        self,
+        action: str,
+        exc: discord.HTTPException,
+        *,
+        resource_key: str | int | None = None,
+    ) -> None:
         response = getattr(exc, "response", None)
         headers = getattr(response, "headers", {}) or {}
         global_limit = headers.get("X-RateLimit-Global", "not provided")
@@ -140,32 +175,31 @@ class HadesBot(commands.Bot):
         retry_after = _discord_retry_after(exc) if exc.status == 429 else None
 
         if exc.status == 429:
-            # discord.py raises HTTPException for Cloudflare-style blocks rather
-            # than internally retrying them. Pause every bot-controlled send so
-            # each incoming message does not generate another invalid 429.
-            cooldown = max(60.0, retry_after or 0.0) + 5.0
-            self._discord_api_blocked_until = max(
-                self._discord_api_blocked_until,
-                time.monotonic() + cooldown,
+            cooldown, circuit_scope = self._discord_rate_limits.open_circuit(
+                scope=scope,
+                retry_after=retry_after,
+                resource_key=resource_key,
             )
             logger.error(
-                "Discord API send circuit opened for %.1fs after HTTP 429 "
-                "(action=%s, scope=%s, global=%s, via=%s, cf-ray=%s). "
-                "Outgoing bot messages will be suppressed during this period.",
+                "Discord API %s rate-limit circuit opened for %.1fs after HTTP 429 "
+                "(action=%s, scope=%s, global=%s, retry_after=%s, via=%s, cf-ray=%s). "
+                "Requests in this scope will be suppressed during the cooldown.",
+                circuit_scope,
                 cooldown,
                 action,
                 scope,
                 global_limit,
+                retry_after if retry_after is not None else "not provided",
                 via,
                 cf_ray,
             )
             record_dashboard_log(
                 "ERROR",
-                f"Discord API returned HTTP 429 during {action}; outgoing messages paused for {cooldown:.0f}s",
+                f"Discord API returned HTTP 429 during {action}; {circuit_scope} requests paused for {cooldown:.0f}s",
                 source="discord",
             )
             set_runtime_error(
-                f"Discord API rate limited (HTTP 429); outgoing messages paused for {cooldown:.0f}s"
+                f"Discord API rate limited (HTTP 429); {circuit_scope} requests paused for {cooldown:.0f}s"
             )
             return
 
@@ -191,8 +225,11 @@ class HadesBot(commands.Bot):
         embed: discord.Embed | None = None,
     ) -> bool:
         """Send one reply through the shared Discord API cooldown gate."""
+        resource_key = _discord_resource_key(message)
         async with self._discord_send_lock:
-            if not await self._wait_for_discord_send_slot("reply"):
+            if not await self._wait_for_discord_send_slot(
+                "reply", resource_key=resource_key
+            ):
                 return False
             try:
                 await message.reply(
@@ -201,8 +238,11 @@ class HadesBot(commands.Bot):
                     allowed_mentions=ALLOWED_MENTIONS,
                     embed=embed,
                 )
+                self._discord_rate_limits.record_success(resource_key)
             except discord.HTTPException as exc:
-                self._log_discord_http_failure("reply", exc)
+                self._log_discord_http_failure(
+                    "reply", exc, resource_key=resource_key
+                )
                 return False
         return True
 
@@ -215,20 +255,24 @@ class HadesBot(commands.Bot):
         trigger: str = "mention",
     ) -> bool:
         """Serialize chunk delivery and suppress sends during a Discord 429 cooldown."""
+        resource_key = _discord_resource_key(message)
         async with self._discord_send_lock:
-            if not self._discord_send_allowed("chunked reply"):
+            if not self._discord_send_allowed(
+                "chunked reply", resource_key=resource_key
+            ):
                 return False
             try:
-                await self.send_chunks(
+                return await self.send_chunks(
                     message,
                     text,
                     attach_auto_media=attach_auto_media,
                     trigger=trigger,
                 )
             except discord.HTTPException as exc:
-                self._log_discord_http_failure("chunked reply", exc)
+                self._log_discord_http_failure(
+                    "chunked reply", exc, resource_key=resource_key
+                )
                 return False
-        return True
 
     async def safe_media_delivery(
         self,
@@ -236,17 +280,26 @@ class HadesBot(commands.Bot):
         media_type: str,
     ) -> bool:
         """Route image/GIF sends through the same global Discord send gate."""
+        resource_key = _discord_resource_key(message)
         async with self._discord_send_lock:
-            if not await self._wait_for_discord_send_slot(f"{media_type} delivery"):
+            if not await self._wait_for_discord_send_slot(
+                f"{media_type} delivery", resource_key=resource_key
+            ):
                 return False
             try:
                 if media_type == "image":
-                    return await self.media.send_image(message.channel, message)
-                if media_type == "gif":
-                    return await self.media.send_gif(message.channel, message)
-                raise ValueError(f"Unsupported media type: {media_type}")
+                    sent = await self.media.send_image(message.channel, message)
+                elif media_type == "gif":
+                    sent = await self.media.send_gif(message.channel, message)
+                else:
+                    raise ValueError(f"Unsupported media type: {media_type}")
+                if sent:
+                    self._discord_rate_limits.record_success(resource_key)
+                return sent
             except discord.HTTPException as exc:
-                self._log_discord_http_failure(f"{media_type} delivery", exc)
+                self._log_discord_http_failure(
+                    f"{media_type} delivery", exc, resource_key=resource_key
+                )
                 return False
 
     def _cache_reply_lookup(
@@ -292,14 +345,20 @@ class HadesBot(commands.Bot):
                 return is_hades
             self._reply_lookup_cache.pop(ref.message_id, None)
 
+        resource_key = _discord_resource_key(message)
         try:
             async with self._discord_send_lock:
-                if not await self._wait_for_discord_send_slot("reply lookup"):
+                if not await self._wait_for_discord_send_slot(
+                    "reply lookup", resource_key=resource_key
+                ):
                     return False
                 referenced = await message.channel.fetch_message(ref.message_id)
+                self._discord_rate_limits.record_success(resource_key)
         except discord.HTTPException as exc:
             if exc.status == 429:
-                self._log_discord_http_failure("reply lookup", exc)
+                self._log_discord_http_failure(
+                    "reply lookup", exc, resource_key=resource_key
+                )
             elif exc.status in {403, 404}:
                 self._cache_reply_lookup(ref.message_id, False, ttl_seconds=30.0)
             return False
@@ -317,7 +376,9 @@ class HadesBot(commands.Bot):
         direct_reply: bool = False,
     ) -> None:
         record_runtime_metric("messages_seen")
-        if not self._discord_send_allowed("AI request"):
+        if not self._discord_send_allowed(
+            "AI request", resource_key=_discord_resource_key(message)
+        ):
             if self._should_send_notice("discord-circuit", interval_seconds=30.0):
                 record_dashboard_log(
                     "WARNING",
@@ -533,11 +594,10 @@ async def clear_all_memory_command(ctx: commands.Context) -> None:
         return
 
     await bot.hades_chat.memory.clear_all()
-    await bot.safe_reply(ctx.message,
+    await bot.safe_reply(
+        ctx.message,
         "Global conversation memory cleared. Hades's active chat history across all servers and DMs has been erased. "
         "Cooldowns and configuration were not changed.",
-        mention_author=False,
-        allowed_mentions=ALLOWED_MENTIONS,
     )
 
 
