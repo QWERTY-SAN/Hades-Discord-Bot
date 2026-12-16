@@ -95,10 +95,16 @@ class DiscordRateLimitGuard:
         scope: str | None,
         retry_after: float | None,
         resource_key: str | int | None = None,
+        global_limit: str | bool | None = None,
     ) -> tuple[float, str]:
         """Isolate explicit shared-scope limits; conservatively treat others as global."""
         key = self._key(resource_key)
-        is_channel_scope = (scope or "").strip().casefold() == "shared" and key is not None
+        explicit_global = str(global_limit or "").strip().casefold() in {"true", "1", "yes"}
+        is_channel_scope = (
+            (scope or "").strip().casefold() == "shared"
+            and key is not None
+            and not explicit_global
+        )
         now = self._clock()
 
         if is_channel_scope:
