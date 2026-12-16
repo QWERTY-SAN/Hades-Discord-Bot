@@ -9,6 +9,7 @@ import hades_bot.bot as bot_module
 from hades_bot.bot import (
     HadesBot,
     _discord_retry_after,
+    _reset_failed_login_http_session,
     start_with_discord_rate_limit_backoff,
 )
 
@@ -35,6 +36,16 @@ def test_ai_handler_does_not_request_a_typing_indicator():
     assert "reply = await self.hades_chat.ask(key, content)" in source
 
 
+def _send_test_bot(**overrides):
+    values = {
+        "_discord_send_lock": asyncio.Lock(),
+        "_discord_send_allowed": lambda action: True,
+        "_log_discord_http_failure": lambda action, exc: None,
+    }
+    values.update(overrides)
+    return SimpleNamespace(**values)
+
+
 def test_safe_reply_does_not_raise_or_retry_after_discord_429():
     calls = []
     errors = []
@@ -47,12 +58,26 @@ def test_safe_reply_does_not_raise_or_retry_after_discord_429():
     def log_failure(action, exc):
         errors.append((action, exc.status))
 
-    bot = SimpleNamespace(_log_discord_http_failure=log_failure)
+    bot = _send_test_bot(_log_discord_http_failure=log_failure)
     sent = asyncio.run(HadesBot.safe_reply(bot, FailingMessage(), "fallback"))
 
     assert sent is False
     assert len(calls) == 1
     assert errors == [("reply", 429)]
+
+
+def test_safe_reply_skips_network_when_global_cooldown_is_active():
+    calls = []
+
+    class Message:
+        async def reply(self, *args, **kwargs):
+            calls.append((args, kwargs))
+
+    bot = _send_test_bot(_discord_send_allowed=lambda action: False)
+    sent = asyncio.run(HadesBot.safe_reply(bot, Message(), "do not send"))
+
+    assert sent is False
+    assert calls == []
 
 
 def test_safe_chunk_delivery_does_not_retry_after_discord_429():
@@ -66,7 +91,7 @@ def test_safe_chunk_delivery_does_not_retry_after_discord_429():
     def log_failure(action, exc):
         errors.append((action, exc.status))
 
-    bot = SimpleNamespace(
+    bot = _send_test_bot(
         send_chunks=failing_send_chunks,
         _log_discord_http_failure=log_failure,
     )
@@ -77,6 +102,30 @@ def test_safe_chunk_delivery_does_not_retry_after_discord_429():
     assert sent is False
     assert len(calls) == 1
     assert errors == [("chunked reply", 429)]
+
+
+def test_http_429_opens_shared_send_cooldown(monkeypatch):
+    bot = SimpleNamespace(_discord_api_blocked_until=0.0)
+    dashboard_logs = []
+    runtime_errors = []
+    monkeypatch.setattr(
+        bot_module,
+        "record_dashboard_log",
+        lambda *args, **kwargs: dashboard_logs.append((args, kwargs)),
+    )
+    monkeypatch.setattr(
+        bot_module,
+        "set_runtime_error",
+        lambda value: runtime_errors.append(value),
+    )
+    error = _rate_limit_error()
+
+    HadesBot._log_discord_http_failure(bot, "chunked reply", error)
+
+    assert bot._discord_api_blocked_until > 0
+    assert HadesBot._discord_send_allowed(bot, "another reply") is False
+    assert dashboard_logs
+    assert "paused" in runtime_errors[-1]
 
 
 
@@ -101,6 +150,9 @@ def test_startup_429_without_retry_after_does_not_retry(monkeypatch):
     held = []
 
     class FailingClient:
+        def __init__(self):
+            self.http = FakeHttpClient()
+
         async def start(self, token):
             calls.append(token)
             response = SimpleNamespace(
@@ -126,6 +178,8 @@ def test_startup_429_without_retry_after_does_not_retry(monkeypatch):
 
     assert calls == ["test-token"]
     assert held == [True]
+    assert client.http.close_calls == 1
+    assert client.http.clear_calls == 1
 
 
 def test_startup_429_retries_only_after_explicit_retry_after(monkeypatch):
@@ -133,6 +187,9 @@ def test_startup_429_retries_only_after_explicit_retry_after(monkeypatch):
     sleeps = []
 
     class OnceLimitedClient:
+        def __init__(self):
+            self.http = FakeHttpClient()
+
         async def start(self, token):
             calls.append(token)
             if len(calls) == 1:
@@ -151,7 +208,35 @@ def test_startup_429_retries_only_after_explicit_retry_after(monkeypatch):
     monkeypatch.setattr(bot_module, "update_discord_state", lambda **kwargs: None)
     monkeypatch.setattr(bot_module, "set_runtime_error", lambda *args: None)
 
-    asyncio.run(start_with_discord_rate_limit_backoff(OnceLimitedClient(), "test-token"))
+    client = OnceLimitedClient()
+    asyncio.run(start_with_discord_rate_limit_backoff(client, "test-token"))
 
     assert calls == ["test-token", "test-token"]
     assert sleeps == [4.0]
+    assert client.http.close_calls == 1
+    assert client.http.clear_calls == 1
+
+
+
+class FakeHttpClient:
+    def __init__(self):
+        self.close_calls = 0
+        self.clear_calls = 0
+        self.connector = object()
+
+    async def close(self):
+        self.close_calls += 1
+
+    def clear(self):
+        self.clear_calls += 1
+
+
+def test_failed_login_http_session_is_closed_and_reset():
+    http = FakeHttpClient()
+    client = SimpleNamespace(http=http)
+
+    asyncio.run(_reset_failed_login_http_session(client))
+
+    assert http.close_calls == 1
+    assert http.clear_calls == 1
+    assert http.connector is discord.utils.MISSING
