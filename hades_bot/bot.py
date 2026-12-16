@@ -61,6 +61,10 @@ class HadesBot(commands.Bot):
         self._rng = random.SystemRandom()
         self._discord_send_lock = asyncio.Lock()
         self._discord_api_blocked_until = 0.0
+        self._discord_send_interval = SETTINGS.discord_send_interval_seconds
+        self._discord_next_send_at = 0.0
+        self._reply_lookup_cache: dict[int, tuple[float, bool]] = {}
+        self._cooldown_notice_at: dict[str, float] = {}
 
     async def setup_hook(self) -> None:
         self.maintenance_loop.start()
@@ -87,6 +91,8 @@ class HadesBot(commands.Bot):
         if attach_auto_media and self.media.should_auto_send_media(message, trigger):
             media_embed = self.media.choose_auto_media_embed(message)
         for index, chunk in enumerate(chunks):
+            if not await self._wait_for_discord_send_slot("chunked reply"):
+                return
             if index == 0:
                 await message.reply(
                     chunk,
@@ -97,6 +103,21 @@ class HadesBot(commands.Bot):
                 self.media.record_auto_media_sent(message, media_embed)
             else:
                 await message.channel.send(chunk, allowed_mentions=ALLOWED_MENTIONS)
+
+    async def _wait_for_discord_send_slot(self, action: str) -> bool:
+        """Pace bot-controlled Discord API requests under the shared lock."""
+        if not self._discord_send_allowed(action):
+            return False
+
+        delay = self._discord_next_send_at - time.monotonic()
+        if delay > 0:
+            await asyncio.sleep(delay)
+
+        # A 429 may have opened the shared circuit while this coroutine slept.
+        if not self._discord_send_allowed(action):
+            return False
+        self._discord_next_send_at = time.monotonic() + self._discord_send_interval
+        return True
 
     def _discord_send_allowed(self, action: str) -> bool:
         remaining = self._discord_api_blocked_until - time.monotonic()
@@ -171,7 +192,7 @@ class HadesBot(commands.Bot):
     ) -> bool:
         """Send one reply through the shared Discord API cooldown gate."""
         async with self._discord_send_lock:
-            if not self._discord_send_allowed("reply"):
+            if not await self._wait_for_discord_send_slot("reply"):
                 return False
             try:
                 await message.reply(
@@ -216,7 +237,7 @@ class HadesBot(commands.Bot):
     ) -> bool:
         """Route image/GIF sends through the same global Discord send gate."""
         async with self._discord_send_lock:
-            if not self._discord_send_allowed(f"{media_type} delivery"):
+            if not await self._wait_for_discord_send_slot(f"{media_type} delivery"):
                 return False
             try:
                 if media_type == "image":
@@ -228,21 +249,64 @@ class HadesBot(commands.Bot):
                 self._log_discord_http_failure(f"{media_type} delivery", exc)
                 return False
 
+    def _cache_reply_lookup(
+        self,
+        message_id: int,
+        is_hades: bool,
+        *,
+        ttl_seconds: float = 300.0,
+    ) -> None:
+        """Cache reply ownership briefly to avoid repeated fetch_message calls."""
+        if message_id not in self._reply_lookup_cache and len(self._reply_lookup_cache) >= 1000:
+            oldest_id = next(iter(self._reply_lookup_cache))
+            self._reply_lookup_cache.pop(oldest_id, None)
+        self._reply_lookup_cache[message_id] = (time.monotonic() + ttl_seconds, is_hades)
+
+    def _should_send_notice(self, key: str, *, interval_seconds: float = 15.0) -> bool:
+        """Limit repetitive cooldown/overload notices without blocking AI requests."""
+        now = time.monotonic()
+        previous = self._cooldown_notice_at.get(key)
+        if previous is not None and now - previous < interval_seconds:
+            return False
+        self._cooldown_notice_at[key] = now
+        if len(self._cooldown_notice_at) > 1000:
+            cutoff = now - 3600.0
+            self._cooldown_notice_at = {
+                notice_key: touched_at
+                for notice_key, touched_at in self._cooldown_notice_at.items()
+                if touched_at >= cutoff
+            }
+        return True
+
     async def is_reply_to_hades(self, message: discord.Message) -> bool:
         ref = message.reference
         if ref is None or ref.message_id is None or self.user is None:
             return False
         if isinstance(ref.resolved, discord.Message):
             return ref.resolved.author.id == self.user.id
+
+        cached = self._reply_lookup_cache.get(ref.message_id)
+        if cached is not None:
+            expires_at, is_hades = cached
+            if expires_at > time.monotonic():
+                return is_hades
+            self._reply_lookup_cache.pop(ref.message_id, None)
+
         try:
-            referenced = await message.channel.fetch_message(ref.message_id)
+            async with self._discord_send_lock:
+                if not await self._wait_for_discord_send_slot("reply lookup"):
+                    return False
+                referenced = await message.channel.fetch_message(ref.message_id)
         except discord.HTTPException as exc:
             if exc.status == 429:
                 self._log_discord_http_failure("reply lookup", exc)
+            elif exc.status in {403, 404}:
+                self._cache_reply_lookup(ref.message_id, False, ttl_seconds=30.0)
             return False
-        except (discord.NotFound, discord.Forbidden):
-            return False
-        return referenced.author.id == self.user.id
+
+        is_hades = referenced.author.id == self.user.id
+        self._cache_reply_lookup(ref.message_id, is_hades)
+        return is_hades
 
     async def handle_ai_message(
         self,
@@ -253,6 +317,14 @@ class HadesBot(commands.Bot):
         direct_reply: bool = False,
     ) -> None:
         record_runtime_metric("messages_seen")
+        if not self._discord_send_allowed("AI request"):
+            if self._should_send_notice("discord-circuit", interval_seconds=30.0):
+                record_dashboard_log(
+                    "WARNING",
+                    "AI request skipped while the Discord API cooldown is active",
+                    source="discord",
+                )
+            return
         content = content.strip()
         if not content:
             response = self._rng.choice(EMPTY_CALL_RESPONSES)
@@ -284,10 +356,11 @@ class HadesBot(commands.Bot):
 
         remaining = await self.cooldowns.try_acquire(key)
         if remaining > 0:
-            await self.safe_reply(
-                message,
-                f"Patience, Administrator. Wait `{remaining:.1f}s`.",
-            )
+            if self._should_send_notice(f"cooldown:{key}", interval_seconds=15.0):
+                await self.safe_reply(
+                    message,
+                    f"Patience, Administrator. Wait `{remaining:.1f}s`.",
+                )
             return
 
         record_runtime_metric("ai_requests")
@@ -338,7 +411,8 @@ class HadesBot(commands.Bot):
             record_runtime_metric("ai_failures")
             set_runtime_error("response queue full")
             await self.cooldowns.release(key)
-            await self.safe_reply(message, "The response queue is full. Try again in a moment.")
+            if self._should_send_notice(f"queue:{key}", interval_seconds=15.0):
+                await self.safe_reply(message, "The response queue is full. Try again in a moment.")
         except Exception:
             record_runtime_metric("ai_failures")
             set_runtime_error("unexpected AI handling failure")
@@ -693,7 +767,7 @@ async def start_with_discord_rate_limit_backoff(
                 await asyncio.Event().wait()
                 return
 
-            wait_seconds = max(1.0, retry_after)
+            wait_seconds = max(1.0, retry_after) + random.uniform(1.0, 3.0)
             logger.warning(
                 "Discord login rate limited (HTTP 429, scope=%s, global=%s). "
                 "Retrying once the supplied Retry-After period elapses (%.2fs).",

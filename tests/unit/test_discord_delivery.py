@@ -42,6 +42,11 @@ def _send_test_bot(**overrides):
         "_discord_send_allowed": lambda action: True,
         "_log_discord_http_failure": lambda action, exc: None,
     }
+
+    async def allow_send_slot(action):
+        return values["_discord_send_allowed"](action)
+
+    values["_wait_for_discord_send_slot"] = allow_send_slot
     values.update(overrides)
     return SimpleNamespace(**values)
 
@@ -205,6 +210,7 @@ def test_startup_429_retries_only_after_explicit_retry_after(monkeypatch):
         sleeps.append(seconds)
 
     monkeypatch.setattr(bot_module.asyncio, "sleep", fake_sleep)
+    monkeypatch.setattr(bot_module.random, "uniform", lambda low, high: 1.0)
     monkeypatch.setattr(bot_module, "record_runtime_metric", lambda *args: None)
     monkeypatch.setattr(bot_module, "update_discord_state", lambda **kwargs: None)
     monkeypatch.setattr(bot_module, "set_runtime_error", lambda *args: None)
@@ -241,3 +247,52 @@ def test_failed_login_http_session_is_closed_and_reset():
     assert http.close_calls == 1
     assert http.clear_calls == 1
     assert http.connector is discord.utils.MISSING
+
+
+
+def test_discord_send_slot_applies_configured_spacing(monkeypatch):
+    sleeps = []
+
+    async def fake_sleep(delay):
+        sleeps.append(delay)
+
+    monkeypatch.setattr(bot_module.asyncio, "sleep", fake_sleep)
+    bot = SimpleNamespace(
+        _discord_next_send_at=0.0,
+        _discord_send_interval=0.35,
+        _discord_send_allowed=lambda action: True,
+    )
+
+    first = asyncio.run(HadesBot._wait_for_discord_send_slot(bot, "test"))
+    second = asyncio.run(HadesBot._wait_for_discord_send_slot(bot, "test"))
+
+    assert first is True
+    assert second is True
+    assert len(sleeps) == 1
+    assert 0 < sleeps[0] <= 0.35
+
+
+def test_reply_lookup_cache_is_bounded_and_sets_expiry(monkeypatch):
+    bot = SimpleNamespace(_reply_lookup_cache={})
+    monkeypatch.setattr(bot_module.time, "monotonic", lambda: 100.0)
+
+    HadesBot._cache_reply_lookup(bot, 1, True, ttl_seconds=30)
+    assert bot._reply_lookup_cache[1] == (130.0, True)
+
+    for message_id in range(2, 1002):
+        HadesBot._cache_reply_lookup(bot, message_id, False)
+
+    assert len(bot._reply_lookup_cache) == 1000
+    assert 1 not in bot._reply_lookup_cache
+
+
+def test_repeat_notice_is_suppressed_during_interval(monkeypatch):
+    now = [100.0]
+    bot = SimpleNamespace(_cooldown_notice_at={})
+    monkeypatch.setattr(bot_module.time, "monotonic", lambda: now[0])
+
+    assert HadesBot._should_send_notice(bot, "cooldown:user", interval_seconds=15) is True
+    now[0] += 5
+    assert HadesBot._should_send_notice(bot, "cooldown:user", interval_seconds=15) is False
+    now[0] += 11
+    assert HadesBot._should_send_notice(bot, "cooldown:user", interval_seconds=15) is True
