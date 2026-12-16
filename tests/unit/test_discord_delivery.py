@@ -3,8 +3,14 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import discord
+import pytest
 
-from hades_bot.bot import HadesBot
+import hades_bot.bot as bot_module
+from hades_bot.bot import (
+    HadesBot,
+    _discord_retry_after,
+    start_with_discord_rate_limit_backoff,
+)
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -71,3 +77,81 @@ def test_safe_chunk_delivery_does_not_retry_after_discord_429():
     assert sent is False
     assert len(calls) == 1
     assert errors == [("chunked reply", 429)]
+
+
+
+def test_retry_after_is_read_from_discord_header_or_json_body():
+    header_response = SimpleNamespace(
+        status=429,
+        reason="Too Many Requests",
+        headers={"Retry-After": "12.5"},
+    )
+    body_response = SimpleNamespace(status=429, reason="Too Many Requests", headers={})
+
+    assert _discord_retry_after(
+        discord.HTTPException(header_response, "rate limited")
+    ) == 12.5
+    assert _discord_retry_after(
+        discord.HTTPException(body_response, '{"message":"blocked","retry_after":30}')
+    ) == 30.0
+
+
+def test_startup_429_without_retry_after_does_not_retry(monkeypatch):
+    calls = []
+    held = []
+
+    class FailingClient:
+        async def start(self, token):
+            calls.append(token)
+            response = SimpleNamespace(
+                status=429,
+                reason="Too Many Requests",
+                headers={},
+            )
+            raise discord.HTTPException(
+                response,
+                "You are being blocked from accessing our API temporarily.",
+            )
+
+    class ImmediateEvent:
+        async def wait(self):
+            held.append(True)
+
+    monkeypatch.setattr(bot_module.asyncio, "Event", ImmediateEvent)
+    monkeypatch.setattr(bot_module, "record_runtime_metric", lambda *args: None)
+    monkeypatch.setattr(bot_module, "update_discord_state", lambda **kwargs: None)
+    monkeypatch.setattr(bot_module, "set_runtime_error", lambda *args: None)
+
+    asyncio.run(start_with_discord_rate_limit_backoff(FailingClient(), "test-token"))
+
+    assert calls == ["test-token"]
+    assert held == [True]
+
+
+def test_startup_429_retries_only_after_explicit_retry_after(monkeypatch):
+    calls = []
+    sleeps = []
+
+    class OnceLimitedClient:
+        async def start(self, token):
+            calls.append(token)
+            if len(calls) == 1:
+                response = SimpleNamespace(
+                    status=429,
+                    reason="Too Many Requests",
+                    headers={"Retry-After": "3"},
+                )
+                raise discord.HTTPException(response, "rate limited")
+
+    async def fake_sleep(seconds):
+        sleeps.append(seconds)
+
+    monkeypatch.setattr(bot_module.asyncio, "sleep", fake_sleep)
+    monkeypatch.setattr(bot_module, "record_runtime_metric", lambda *args: None)
+    monkeypatch.setattr(bot_module, "update_discord_state", lambda **kwargs: None)
+    monkeypatch.setattr(bot_module, "set_runtime_error", lambda *args: None)
+
+    asyncio.run(start_with_discord_rate_limit_backoff(OnceLimitedClient(), "test-token"))
+
+    assert calls == ["test-token", "test-token"]
+    assert sleeps == [4.0]
