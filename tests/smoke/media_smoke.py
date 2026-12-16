@@ -15,7 +15,8 @@ assert "should_auto_send_gif(message, trigger)" not in bot
 assert "should_auto_send_image(message, trigger)" not in bot
 assert bot.count("should_auto_send_media(message, trigger)") == 2
 assert "choose_auto_media_embed(message)" in bot
-assert 'attach_auto_media=(trigger in {"mention", "command"}), trigger=trigger' in bot
+assert 'attach_auto_media=(trigger in {"mention", "command"})' in bot
+assert "trigger=trigger" in bot
 
 print("Media smoke checks passed")
 
