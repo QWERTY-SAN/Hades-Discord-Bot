@@ -240,7 +240,7 @@ class GeminiService:
             special_acknowledgement_guidance = (
                 "SPECIAL ACKNOWLEDGEMENT REACTION: The Administrator gave a short acknowledgement. "
                 "Generate a fresh response in Hades's own voice. Keep it brief, natural, and proportionate; "
-                "do not turn a tiny confirmation into a formal ruling or a forced follow-up question.\\n"
+                "do not turn a tiny confirmation into a formal ruling or a forced follow-up question.\n"
             )
         repetition = ""
         if recent_replies:
