@@ -633,6 +633,22 @@ def _discord_retry_after(exc: discord.HTTPException) -> float | None:
     return None
 
 
+async def _reset_failed_login_http_session(client: HadesBot) -> None:
+    """Close the aiohttp session created by a failed login before retrying."""
+    try:
+        await client.http.close()
+    except Exception:
+        logger.exception("Could not close the failed Discord login HTTP session.")
+    finally:
+        # discord.py 2.7.1 recreates its session in static_login. Reset both
+        # references so the next attempt gets a fresh session and connector.
+        try:
+            client.http.clear()
+            client.http.connector = discord.utils.MISSING
+        except Exception:
+            logger.exception("Could not reset the failed Discord login HTTP client.")
+
+
 async def start_with_discord_rate_limit_backoff(
     client: HadesBot,
     token: str,
@@ -646,6 +662,7 @@ async def start_with_discord_rate_limit_backoff(
             if exc.status != 429:
                 raise
 
+            await _reset_failed_login_http_session(client)
             retry_after = _discord_retry_after(exc)
             response = getattr(exc, "response", None)
             headers = getattr(response, "headers", {}) or {}
