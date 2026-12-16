@@ -578,8 +578,12 @@ async def start_with_discord_rate_limit_backoff(
             global_limit = headers.get("X-RateLimit-Global", "not provided")
             cf_ray = headers.get("CF-RAY", "not provided")
 
-            record_runtime_metric("discord_login_rate_limits")
             update_discord_state(ready=False)
+            record_dashboard_log(
+                "ERROR",
+                "Discord login returned HTTP 429; automatic retry policy is checking Discord's Retry-After guidance",
+                source="discord",
+            )
             set_runtime_error("Discord login rate limited (HTTP 429)")
 
             if retry_after is None:
