@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import random
+import time
 
 import discord
 from discord.ext import commands, tasks
@@ -58,6 +59,8 @@ class HadesBot(commands.Bot):
         self.cooldowns = CooldownManager(SETTINGS.user_cooldown)
         self.media = HadesMedia()
         self._rng = random.SystemRandom()
+        self._discord_send_lock = asyncio.Lock()
+        self._discord_api_blocked_until = 0.0
 
     async def setup_hook(self) -> None:
         self.maintenance_loop.start()
@@ -95,18 +98,65 @@ class HadesBot(commands.Bot):
             else:
                 await message.channel.send(chunk, allowed_mentions=ALLOWED_MENTIONS)
 
+    def _discord_send_allowed(self, action: str) -> bool:
+        remaining = self._discord_api_blocked_until - time.monotonic()
+        if remaining > 0:
+            logger.debug(
+                "Skipping Discord %s while the API cooldown is active (%.1fs remaining).",
+                action,
+                remaining,
+            )
+            return False
+        return True
+
     def _log_discord_http_failure(self, action: str, exc: discord.HTTPException) -> None:
         response = getattr(exc, "response", None)
         headers = getattr(response, "headers", {}) or {}
-        global_limit = headers.get("X-RateLimit-Global", "unknown")
-        retry_after = headers.get("Retry-After", "not provided")
+        global_limit = headers.get("X-RateLimit-Global", "not provided")
+        scope = headers.get("X-RateLimit-Scope", "not provided")
+        via = headers.get("Via", "missing")
+        cf_ray = headers.get("CF-RAY", "not provided")
+        retry_after = _discord_retry_after(exc) if exc.status == 429 else None
+
+        if exc.status == 429:
+            # discord.py raises HTTPException for Cloudflare-style blocks rather
+            # than internally retrying them. Pause every bot-controlled send so
+            # each incoming message does not generate another invalid 429.
+            cooldown = max(60.0, retry_after or 0.0) + 5.0
+            self._discord_api_blocked_until = max(
+                self._discord_api_blocked_until,
+                time.monotonic() + cooldown,
+            )
+            logger.error(
+                "Discord API send circuit opened for %.1fs after HTTP 429 "
+                "(action=%s, scope=%s, global=%s, via=%s, cf-ray=%s). "
+                "Outgoing bot messages will be suppressed during this period.",
+                cooldown,
+                action,
+                scope,
+                global_limit,
+                via,
+                cf_ray,
+            )
+            record_dashboard_log(
+                "ERROR",
+                f"Discord API returned HTTP 429 during {action}; outgoing messages paused for {cooldown:.0f}s",
+                source="discord",
+            )
+            set_runtime_error(
+                f"Discord API rate limited (HTTP 429); outgoing messages paused for {cooldown:.0f}s"
+            )
+            return
+
         logger.warning(
             "Discord API request failed during %s: HTTP %s "
-            "(global=%s, retry_after=%s). No follow-up message will be attempted.",
+            "(scope=%s, global=%s, via=%s, cf-ray=%s).",
             action,
             exc.status,
+            scope,
             global_limit,
-            retry_after,
+            via,
+            cf_ray,
         )
         set_runtime_error(
             f"Discord API request failed during {action} (HTTP {exc.status})"
@@ -115,21 +165,24 @@ class HadesBot(commands.Bot):
     async def safe_reply(
         self,
         message: discord.Message,
-        content: str,
+        content: str | None = None,
         *,
         embed: discord.Embed | None = None,
     ) -> bool:
-        """Send one reply without allowing a Discord API failure to escape."""
-        try:
-            await message.reply(
-                content,
-                mention_author=False,
-                allowed_mentions=ALLOWED_MENTIONS,
-                embed=embed,
-            )
-        except discord.HTTPException as exc:
-            self._log_discord_http_failure("reply", exc)
-            return False
+        """Send one reply through the shared Discord API cooldown gate."""
+        async with self._discord_send_lock:
+            if not self._discord_send_allowed("reply"):
+                return False
+            try:
+                await message.reply(
+                    content,
+                    mention_author=False,
+                    allowed_mentions=ALLOWED_MENTIONS,
+                    embed=embed,
+                )
+            except discord.HTTPException as exc:
+                self._log_discord_http_failure("reply", exc)
+                return False
         return True
 
     async def safe_send_chunks(
@@ -140,18 +193,40 @@ class HadesBot(commands.Bot):
         attach_auto_media: bool = False,
         trigger: str = "mention",
     ) -> bool:
-        """Send a response without retrying after a Discord API rejection."""
-        try:
-            await self.send_chunks(
-                message,
-                text,
-                attach_auto_media=attach_auto_media,
-                trigger=trigger,
-            )
-        except discord.HTTPException as exc:
-            self._log_discord_http_failure("chunked reply", exc)
-            return False
+        """Serialize chunk delivery and suppress sends during a Discord 429 cooldown."""
+        async with self._discord_send_lock:
+            if not self._discord_send_allowed("chunked reply"):
+                return False
+            try:
+                await self.send_chunks(
+                    message,
+                    text,
+                    attach_auto_media=attach_auto_media,
+                    trigger=trigger,
+                )
+            except discord.HTTPException as exc:
+                self._log_discord_http_failure("chunked reply", exc)
+                return False
         return True
+
+    async def safe_media_delivery(
+        self,
+        message: discord.Message,
+        media_type: str,
+    ) -> bool:
+        """Route image/GIF sends through the same global Discord send gate."""
+        async with self._discord_send_lock:
+            if not self._discord_send_allowed(f"{media_type} delivery"):
+                return False
+            try:
+                if media_type == "image":
+                    return await self.media.send_image(message.channel, message)
+                if media_type == "gif":
+                    return await self.media.send_gif(message.channel, message)
+                raise ValueError(f"Unsupported media type: {media_type}")
+            except discord.HTTPException as exc:
+                self._log_discord_http_failure(f"{media_type} delivery", exc)
+                return False
 
     async def is_reply_to_hades(self, message: discord.Message) -> bool:
         ref = message.reference
@@ -161,7 +236,11 @@ class HadesBot(commands.Bot):
             return ref.resolved.author.id == self.user.id
         try:
             referenced = await message.channel.fetch_message(ref.message_id)
-        except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+        except discord.HTTPException as exc:
+            if exc.status == 429:
+                self._log_discord_http_failure("reply lookup", exc)
+            return False
+        except (discord.NotFound, discord.Forbidden):
             return False
         return referenced.author.id == self.user.id
 
@@ -334,10 +413,10 @@ class HadesBot(commands.Bot):
         if isinstance(error, commands.CommandNotFound):
             return
         if isinstance(error, commands.MissingRequiredArgument):
-            await ctx.reply(f"Use `{SETTINGS.bot_prefix}hades <message>` to talk to me.", mention_author=False, allowed_mentions=ALLOWED_MENTIONS)
+            await bot.safe_reply(ctx.message,f"Use `{SETTINGS.bot_prefix}hades <message>` to talk to me.")
             return
         logger.error("Command error: %s", error)
-        await ctx.reply("Something went wrong behind the curtain. Try again shortly.", mention_author=False, allowed_mentions=ALLOWED_MENTIONS)
+        await bot.safe_reply(ctx.message,"Something went wrong behind the curtain. Try again shortly.")
 
 
 bot = HadesBot()
@@ -352,7 +431,7 @@ def info_embed(title: str, description: str) -> discord.Embed:
 @bot.command(name="hades", aliases=["ask"])
 async def hades_command(ctx: commands.Context, *, prompt: str | None = None) -> None:
     if not prompt:
-        await ctx.reply(f"Usage: `{SETTINGS.bot_prefix}hades <message>`", mention_author=False, allowed_mentions=ALLOWED_MENTIONS)
+        await bot.safe_reply(ctx.message,f"Usage: `{SETTINGS.bot_prefix}hades <message>`")
         return
     await bot.handle_ai_message(ctx.message, prompt, trigger="command")
 
@@ -362,29 +441,25 @@ async def reset_command(ctx: commands.Context) -> None:
     key = bot.conversation_key(ctx.message)
     await bot.hades_chat.reset(key)
     await bot.cooldowns.release(key)
-    await ctx.reply("*Hades calmly gathers the strings.* There. Your conversation is forgotten. 🪢", mention_author=False, allowed_mentions=ALLOWED_MENTIONS)
+    await bot.safe_reply(ctx.message,"*Hades calmly gathers the strings.* There. Your conversation is forgotten. 🪢")
 
 
 @bot.command(name="clearall", aliases=["resetall"])
 async def clear_all_memory_command(ctx: commands.Context) -> None:
     # This clears memory across every server and DM, so only the bot owner may run it.
     if ctx.guild is None:
-        await ctx.reply(
+        await bot.safe_reply(ctx.message,
             "Use this command in a server, not in DMs.",
-            mention_author=False,
-            allowed_mentions=ALLOWED_MENTIONS,
         )
         return
     if not await bot.is_owner(ctx.author):
-        await ctx.reply(
+        await bot.safe_reply(ctx.message,
             "Only the bot owner may clear Hades's global conversation memory.",
-            mention_author=False,
-            allowed_mentions=ALLOWED_MENTIONS,
         )
         return
 
     await bot.hades_chat.memory.clear_all()
-    await ctx.reply(
+    await bot.safe_reply(ctx.message,
         "Global conversation memory cleared. Hades's active chat history across all servers and DMs has been erased. "
         "Cooldowns and configuration were not changed.",
         mention_author=False,
@@ -395,63 +470,63 @@ async def clear_all_memory_command(ctx: commands.Context) -> None:
 @bot.command(name="memory")
 async def memory_command(ctx: commands.Context) -> None:
     count = await bot.hades_chat.memory.message_count(bot.conversation_key(ctx.message))
-    await ctx.reply(f"Your conversation memory: `{count}` message(s).\nExpires after `{SETTINGS.memory_ttl_seconds // 3600}` hour(s).", mention_author=False, allowed_mentions=ALLOWED_MENTIONS)
+    await bot.safe_reply(ctx.message,f"Your conversation memory: `{count}` message(s).\nExpires after `{SETTINGS.memory_ttl_seconds // 3600}` hour(s).")
 
 
 @bot.command(name="image", aliases=["hadesimage"])
 async def image_command(ctx: commands.Context) -> None:
     if not bot.media.image_configured_count:
-        await ctx.reply("The portrait gallery is empty. Configure image URLs in the media library first.", mention_author=False, allowed_mentions=ALLOWED_MENTIONS)
+        await bot.safe_reply(ctx.message,"The portrait gallery is empty. Configure image URLs in the media library first.")
         return
     remaining = bot.media.cooldown_remaining(ctx.message, "image")
     if remaining > 0:
-        await ctx.reply(f"The portrait gallery is resting. Try again in `{remaining:.0f}s`.", mention_author=False, allowed_mentions=ALLOWED_MENTIONS)
+        await bot.safe_reply(ctx.message,f"The portrait gallery is resting. Try again in `{remaining:.0f}s`.")
         return
-    sent = await bot.media.send_image(ctx.channel, ctx.message)
+    sent = await bot.safe_media_delivery(ctx.message, "image")
     if not sent:
-        await ctx.reply("The portrait refused to appear. Check the configured image URLs and try again.", mention_author=False, allowed_mentions=ALLOWED_MENTIONS)
+        await bot.safe_reply(ctx.message,"The portrait refused to appear. Check the configured image URLs and try again.")
 
 
 @bot.command(name="gif", aliases=["hadesgif"])
 async def gif_command(ctx: commands.Context) -> None:
     if not bot.media.configured_count:
-        await ctx.reply("The performance library is empty. Configure GIF URLs in the media library first.", mention_author=False, allowed_mentions=ALLOWED_MENTIONS)
+        await bot.safe_reply(ctx.message,"The performance library is empty. Configure GIF URLs in the media library first.")
         return
     remaining = bot.media.cooldown_remaining(ctx.message, "gif")
     if remaining > 0:
-        await ctx.reply(f"The curtain needs a brief pause. Try another GIF in `{remaining:.0f}s`.", mention_author=False, allowed_mentions=ALLOWED_MENTIONS)
+        await bot.safe_reply(ctx.message,f"The curtain needs a brief pause. Try another GIF in `{remaining:.0f}s`.")
         return
-    sent = await bot.media.send_gif(ctx.channel, ctx.message)
+    sent = await bot.safe_media_delivery(ctx.message, "gif")
     if not sent:
-        await ctx.reply("The performance refused to load. Check the configured GIF URLs and try again.", mention_author=False, allowed_mentions=ALLOWED_MENTIONS)
+        await bot.safe_reply(ctx.message,"The performance refused to load. Check the configured GIF URLs and try again.")
 
 
 @bot.command(name="ping")
 async def ping_command(ctx: commands.Context) -> None:
     latency = bot.latency
     latency_text = "unavailable" if latency == float("inf") else f"{round(latency * 1000)}ms"
-    await ctx.reply(f"The connection is functioning. ⚡ `{latency_text}`.", mention_author=False, allowed_mentions=ALLOWED_MENTIONS)
+    await bot.safe_reply(ctx.message,f"The connection is functioning. ⚡ `{latency_text}`.")
 
 
 @bot.command(name="about")
 async def about_command(ctx: commands.Context) -> None:
-    await ctx.reply(embed=info_embed("🌙 Hades — Aether Gazer AI", f"Character-focused Hades bot.\nVersion: `{__version__}`\nModel: `{SETTINGS.gemini_model}`\nPrefix: `{SETTINGS.bot_prefix}`\nMemory: per-user/per-channel, in-memory\nScope: Aether Gazer / Hades-focused conversation\n\nShe is meant to feel like Hades herself—not a generic assistant. 🎭"), mention_author=False, allowed_mentions=ALLOWED_MENTIONS)
+    await bot.safe_reply(ctx.message,embed=info_embed("🌙 Hades — Aether Gazer AI", f"Character-focused Hades bot.\nVersion: `{__version__}`\nModel: `{SETTINGS.gemini_model}`\nPrefix: `{SETTINGS.bot_prefix}`\nMemory: per-user/per-channel, in-memory\nScope: Aether Gazer / Hades-focused conversation\n\nShe is meant to feel like Hades herself—not a generic assistant. 🎭"))
 
 
 @bot.command(name="version")
 async def version_command(ctx: commands.Context) -> None:
-    await ctx.reply(embed=info_embed("Hades Bot — Version", f"Version: `{__version__}`\ndiscord.py: `{discord.__version__}`\nGemini model: `{SETTINGS.gemini_model}`"), mention_author=False, allowed_mentions=ALLOWED_MENTIONS)
+    await bot.safe_reply(ctx.message,embed=info_embed("Hades Bot — Version", f"Version: `{__version__}`\ndiscord.py: `{discord.__version__}`\nGemini model: `{SETTINGS.gemini_model}`"))
 
 
 @bot.command(name="privacy")
 async def privacy_command(ctx: commands.Context) -> None:
-    await ctx.reply(embed=info_embed("🔒 Privacy", f"• Conversation memory is kept in the bot process and is not written to a local database.\n• Memory expires after `{SETTINGS.memory_ttl_seconds // 3600}` hour(s), or use `{SETTINGS.bot_prefix}reset`.\n• Messages used for AI replies are sent to Google Gemini or Groq, depending on which configured provider handles the request.\n• Do not send passwords, API keys, payment details, or other secrets."), mention_author=False, allowed_mentions=ALLOWED_MENTIONS)
+    await bot.safe_reply(ctx.message,embed=info_embed("🔒 Privacy", f"• Conversation memory is kept in the bot process and is not written to a local database.\n• Memory expires after `{SETTINGS.memory_ttl_seconds // 3600}` hour(s), or use `{SETTINGS.bot_prefix}reset`.\n• Messages used for AI replies are sent to Google Gemini or Groq, depending on which configured provider handles the request.\n• Do not send passwords, API keys, payment details, or other secrets."))
 
 
 @bot.command(name="diagnose")
 async def diagnose_command(ctx: commands.Context) -> None:
     if ctx.guild and not (ctx.author.guild_permissions.manage_guild or ctx.author.guild_permissions.administrator):
-        await ctx.reply("That information is for those managing the stage. 🎭", mention_author=False, allowed_mentions=ALLOWED_MENTIONS)
+        await bot.safe_reply(ctx.message,"That information is for those managing the stage. 🎭")
         return
     memory_count = await bot.hades_chat.memory.conversation_count()
     ready = bot.is_ready()
@@ -478,13 +553,13 @@ async def diagnose_command(ctx: commands.Context) -> None:
         f"Version: `{__version__}`",
         "No live AI provider test request was sent.",
     ])
-    await ctx.reply(embed=info_embed("🩺 Hades Diagnostics", description), mention_author=False, allowed_mentions=ALLOWED_MENTIONS)
+    await bot.safe_reply(ctx.message,embed=info_embed("🩺 Hades Diagnostics", description))
 
 
 @bot.command(name="status")
 async def status_command(ctx: commands.Context) -> None:
     if ctx.guild and not (ctx.author.guild_permissions.manage_guild or ctx.author.guild_permissions.administrator):
-        await ctx.reply("That information is for those managing the stage. 🎭", mention_author=False, allowed_mentions=ALLOWED_MENTIONS)
+        await bot.safe_reply(ctx.message,"That information is for those managing the stage. 🎭")
         return
     count = await bot.hades_chat.memory.conversation_count()
     hierarchy = " → ".join(bot.hades_chat.gemini.provider_chain())
@@ -504,7 +579,7 @@ async def status_command(ctx: commands.Context) -> None:
         f"Images: `{bot.media.image_configured_count}` external URLs\n"
         f"Latency: `{'unavailable' if bot.latency == float('inf') else str(round(bot.latency * 1000)) + 'ms'}`"
     )
-    await ctx.reply(embed=info_embed("🌙 Hades Status", status_text), mention_author=False, allowed_mentions=ALLOWED_MENTIONS)
+    await bot.safe_reply(ctx.message,embed=info_embed("🌙 Hades Status", status_text))
 
 
 @bot.command(name="hadeshelp", aliases=["help"])
@@ -523,7 +598,7 @@ async def help_command(ctx: commands.Context) -> None:
         f"`{p}status` — Admin/server status\n\n"
         "You can also mention me or reply to one of my messages."
     )
-    await ctx.reply(embed=info_embed("🌙 Hades — Aether Gazer AI", text), mention_author=False, allowed_mentions=ALLOWED_MENTIONS)
+    await bot.safe_reply(ctx.message,embed=info_embed("🌙 Hades — Aether Gazer AI", text))
 
 
 def _discord_retry_after(exc: discord.HTTPException) -> float | None:
