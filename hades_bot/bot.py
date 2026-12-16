@@ -94,6 +94,64 @@ class HadesBot(commands.Bot):
             else:
                 await message.channel.send(chunk, allowed_mentions=ALLOWED_MENTIONS)
 
+    def _log_discord_http_failure(self, action: str, exc: discord.HTTPException) -> None:
+        response = getattr(exc, "response", None)
+        headers = getattr(response, "headers", {}) or {}
+        global_limit = headers.get("X-RateLimit-Global", "unknown")
+        retry_after = headers.get("Retry-After", "not provided")
+        logger.warning(
+            "Discord API request failed during %s: HTTP %s "
+            "(global=%s, retry_after=%s). No follow-up message will be attempted.",
+            action,
+            exc.status,
+            global_limit,
+            retry_after,
+        )
+        set_runtime_error(
+            f"Discord API request failed during {action} (HTTP {exc.status})"
+        )
+
+    async def safe_reply(
+        self,
+        message: discord.Message,
+        content: str,
+        *,
+        embed: discord.Embed | None = None,
+    ) -> bool:
+        """Send one reply without allowing a Discord API failure to escape."""
+        try:
+            await message.reply(
+                content,
+                mention_author=False,
+                allowed_mentions=ALLOWED_MENTIONS,
+                embed=embed,
+            )
+        except discord.HTTPException as exc:
+            self._log_discord_http_failure("reply", exc)
+            return False
+        return True
+
+    async def safe_send_chunks(
+        self,
+        message: discord.Message,
+        text: str,
+        *,
+        attach_auto_media: bool = False,
+        trigger: str = "mention",
+    ) -> bool:
+        """Send a response without retrying after a Discord API rejection."""
+        try:
+            await self.send_chunks(
+                message,
+                text,
+                attach_auto_media=attach_auto_media,
+                trigger=trigger,
+            )
+        except discord.HTTPException as exc:
+            self._log_discord_http_failure("chunked reply", exc)
+            return False
+        return True
+
     async def is_reply_to_hades(self, message: discord.Message) -> bool:
         ref = message.reference
         if ref is None or ref.message_id is None or self.user is None:
@@ -119,15 +177,14 @@ class HadesBot(commands.Bot):
         if not content:
             response = self._rng.choice(EMPTY_CALL_RESPONSES)
             media_embed = self.media.choose_auto_media_embed(message) if self.media.should_auto_send_media(message, trigger) else None
-            await message.reply(response, mention_author=False, allowed_mentions=ALLOWED_MENTIONS, embed=media_embed)
-            self.media.record_auto_media_sent(message, media_embed)
+            if await self.safe_reply(message, response, embed=media_embed):
+                self.media.record_auto_media_sent(message, media_embed)
             return
 
         if len(content) > SETTINGS.max_input_chars:
-            await message.reply(
+            await self.safe_reply(
+                message,
                 f"That's quite a manuscript, little lamb. Keep it under `{SETTINGS.max_input_chars:,}` characters.",
-                mention_author=False,
-                allowed_mentions=ALLOWED_MENTIONS,
             )
             return
 
@@ -142,31 +199,40 @@ class HadesBot(commands.Bot):
                 refusal = await self.hades_chat.scope_refusal(scope_block_reason(content))
             except Exception:
                 refusal = self._rng.choice(SCOPE_FALLBACKS)
-            await self.send_chunks(message, refusal)
+            await self.safe_send_chunks(message, refusal)
             return
 
         remaining = await self.cooldowns.try_acquire(key)
         if remaining > 0:
-            await message.reply(
+            await self.safe_reply(
+                message,
                 f"Patience, Administrator. Wait `{remaining:.1f}s`.",
-                mention_author=False,
-                allowed_mentions=ALLOWED_MENTIONS,
             )
             return
 
         record_runtime_metric("ai_requests")
         record_dashboard_log("INFO", "AI request accepted", source="discord")
         try:
-            async with message.channel.typing():
-                reply = await self.hades_chat.ask(key, content)
+            # Typing indicators are optional Discord API requests. Avoid making
+            # one for every AI message, since a rejected indicator must not block
+            # generation or trigger another API request from the error handler.
+            reply = await self.hades_chat.ask(key, content)
             reply = sanitize_model_output(reply)
             if not reply:
                 record_runtime_metric("ai_failures")
                 set_runtime_error("Gemini returned an empty response")
                 await self.cooldowns.release(key)
-                await message.reply("Tsk. You have my attention. Try that again.", mention_author=False, allowed_mentions=ALLOWED_MENTIONS)
+                await self.safe_reply(message, "Tsk. You have my attention. Try that again.")
                 return
-            await self.send_chunks(message, reply, attach_auto_media=(trigger in {"mention", "command"}), trigger=trigger)
+            delivered = await self.safe_send_chunks(
+                message,
+                reply,
+                attach_auto_media=(trigger in {"mention", "command"}),
+                trigger=trigger,
+            )
+            if not delivered:
+                record_runtime_metric("ai_failures")
+                return
             record_runtime_metric("ai_successes")
             record_dashboard_log("INFO", "AI response delivered", source="discord")
             set_runtime_error(None)
@@ -176,24 +242,29 @@ class HadesBot(commands.Bot):
             logger.warning("Blocked forbidden-topic model output for %s", key)
             await self.cooldowns.release(key)
             refusal = await self.hades_chat.scope_refusal("an unrelated or forbidden topic")
-            await self.send_chunks(message, refusal)
+            await self.safe_send_chunks(message, refusal)
+            return
+        except discord.HTTPException as exc:
+            record_runtime_metric("ai_failures")
+            self._log_discord_http_failure("AI message handling", exc)
+            await self.cooldowns.release(key)
             return
         except AIServiceError as exc:
             record_runtime_metric("ai_failures")
             set_runtime_error(exc.user_message)
             await self.cooldowns.release(key)
-            await message.reply(exc.user_message, mention_author=False, allowed_mentions=ALLOWED_MENTIONS)
+            await self.safe_reply(message, exc.user_message)
         except RuntimeError:
             record_runtime_metric("ai_failures")
             set_runtime_error("response queue full")
             await self.cooldowns.release(key)
-            await message.reply("The response queue is full. Try again in a moment.", mention_author=False, allowed_mentions=ALLOWED_MENTIONS)
+            await self.safe_reply(message, "The response queue is full. Try again in a moment.")
         except Exception:
             record_runtime_metric("ai_failures")
             set_runtime_error("unexpected AI handling failure")
             await self.cooldowns.release(key)
             logger.exception("Unexpected AI handling failure")
-            await message.reply("Something went wrong behind the curtain. Try again in a moment.", mention_author=False, allowed_mentions=ALLOWED_MENTIONS)
+            await self.safe_reply(message, "Something went wrong behind the curtain. Try again in a moment.")
 
     async def on_ready(self) -> None:
         update_discord_state(ready=True, user=str(self.user) if self.user else None, guild_count=len(self.guilds))
