@@ -6,6 +6,7 @@ import discord
 import pytest
 
 import hades_bot.bot as bot_module
+from hades_bot.core.discord_rate_limits import DiscordRateLimitGuard
 from hades_bot.bot import (
     HadesBot,
     _discord_retry_after,
@@ -39,12 +40,13 @@ def test_ai_handler_does_not_request_a_typing_indicator():
 def _send_test_bot(**overrides):
     values = {
         "_discord_send_lock": asyncio.Lock(),
-        "_discord_send_allowed": lambda action: True,
-        "_log_discord_http_failure": lambda action, exc: None,
+        "_discord_send_allowed": lambda action, resource_key=None: True,
+        "_discord_rate_limits": SimpleNamespace(record_success=lambda resource_key=None: None),
+        "_log_discord_http_failure": lambda action, exc, **kwargs: None,
     }
 
-    async def allow_send_slot(action):
-        return values["_discord_send_allowed"](action)
+    async def allow_send_slot(action, *, resource_key=None):
+        return values["_discord_send_allowed"](action, resource_key=resource_key)
 
     values["_wait_for_discord_send_slot"] = allow_send_slot
     values.update(overrides)
@@ -60,7 +62,7 @@ def test_safe_reply_does_not_raise_or_retry_after_discord_429():
             calls.append((args, kwargs))
             raise _rate_limit_error()
 
-    def log_failure(action, exc):
+    def log_failure(action, exc, **kwargs):
         errors.append((action, exc.status))
 
     bot = _send_test_bot(_log_discord_http_failure=log_failure)
@@ -78,7 +80,7 @@ def test_safe_reply_skips_network_when_global_cooldown_is_active():
         async def reply(self, *args, **kwargs):
             calls.append((args, kwargs))
 
-    bot = _send_test_bot(_discord_send_allowed=lambda action: False)
+    bot = _send_test_bot(_discord_send_allowed=lambda action, resource_key=None: False)
     sent = asyncio.run(HadesBot.safe_reply(bot, Message(), "do not send"))
 
     assert sent is False
@@ -93,7 +95,7 @@ def test_safe_chunk_delivery_does_not_retry_after_discord_429():
         calls.append((message, text, kwargs))
         raise _rate_limit_error()
 
-    def log_failure(action, exc):
+    def log_failure(action, exc, **kwargs):
         errors.append((action, exc.status))
 
     bot = _send_test_bot(
@@ -110,7 +112,10 @@ def test_safe_chunk_delivery_does_not_retry_after_discord_429():
 
 
 def test_http_429_opens_shared_send_cooldown(monkeypatch):
-    bot = SimpleNamespace(_discord_api_blocked_until=0.0)
+    now = [100.0]
+    bot = SimpleNamespace(
+        _discord_rate_limits=DiscordRateLimitGuard(clock=lambda: now[0])
+    )
     dashboard_logs = []
     runtime_errors = []
     monkeypatch.setattr(
@@ -127,7 +132,7 @@ def test_http_429_opens_shared_send_cooldown(monkeypatch):
 
     HadesBot._log_discord_http_failure(bot, "chunked reply", error)
 
-    assert bot._discord_api_blocked_until > 0
+    assert bot._discord_rate_limits.remaining() > 0
     assert HadesBot._discord_send_allowed(bot, "another reply") is False
     assert dashboard_logs
     assert "paused" in runtime_errors[-1]
@@ -251,16 +256,21 @@ def test_failed_login_http_session_is_closed_and_reset():
 
 
 def test_discord_send_slot_applies_configured_spacing(monkeypatch):
+    now = [100.0]
     sleeps = []
 
     async def fake_sleep(delay):
         sleeps.append(delay)
+        now[0] += delay
 
     monkeypatch.setattr(bot_module.asyncio, "sleep", fake_sleep)
     bot = SimpleNamespace(
-        _discord_next_send_at=0.0,
-        _discord_send_interval=0.35,
-        _discord_send_allowed=lambda action: True,
+        _discord_rate_limits=DiscordRateLimitGuard(
+            global_send_interval_seconds=0.35,
+            channel_send_interval_seconds=0.0,
+            clock=lambda: now[0],
+        ),
+        _discord_send_allowed=lambda action, resource_key=None: True,
     )
 
     first = asyncio.run(HadesBot._wait_for_discord_send_slot(bot, "test"))
@@ -269,7 +279,7 @@ def test_discord_send_slot_applies_configured_spacing(monkeypatch):
     assert first is True
     assert second is True
     assert len(sleeps) == 1
-    assert 0 < sleeps[0] <= 0.35
+    assert sleeps[0] == pytest.approx(0.35)
 
 
 def test_reply_lookup_cache_is_bounded_and_sets_expiry(monkeypatch):
