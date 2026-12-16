@@ -156,7 +156,9 @@ class HadesMedia:
         url = self.rng.choice(options)
         try:
             await channel.send(embed=discord.Embed().set_image(url=url))
-        except discord.HTTPException:
+        except discord.HTTPException as exc:
+            if exc.status == 429:
+                raise
             return False
         recent.append(url)
         self._last_gif[key] = time.monotonic()
@@ -174,7 +176,9 @@ class HadesMedia:
         url = self.rng.choice(options)
         try:
             await channel.send(embed=discord.Embed().set_image(url=url))
-        except discord.HTTPException:
+        except discord.HTTPException as exc:
+            if exc.status == 429:
+                raise
             return False
         recent.append(url)
         self._last_image[key] = time.monotonic()
