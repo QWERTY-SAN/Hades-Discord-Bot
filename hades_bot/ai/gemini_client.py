@@ -227,6 +227,7 @@ class GeminiService:
         history: list[dict[str, str]],
         user_message: str,
         live_source_instruction: str | None = None,
+        acknowledgement_reaction: bool = False,
     ) -> str:
         mode = conversation_mode(user_message)
         signals = ", ".join(conversation_signals(user_message))
@@ -234,6 +235,13 @@ class GeminiService:
         continuity_guidance = conversation_continuity_guidance(history, user_message)
         thread_guidance = conversation_thread_guidance(history, user_message)
         recent_replies = GeminiService._recent_model_replies(history)
+        special_acknowledgement_guidance = ""
+        if acknowledgement_reaction:
+            special_acknowledgement_guidance = (
+                "SPECIAL ACKNOWLEDGEMENT REACTION: The Administrator gave a short acknowledgement. "
+                "Generate a fresh response in Hades's own voice. Keep it brief, natural, and proportionate; "
+                "do not turn a tiny confirmation into a formal ruling or a forced follow-up question.\\n"
+            )
         repetition = ""
         if recent_replies:
             repetition = (
@@ -269,6 +277,7 @@ class GeminiService:
             f"THREAD GUIDANCE: {thread_guidance}\n"
             f"FAN-SERVICE GUIDANCE: {guidance}\n"
             f"MODE GUIDANCE: {mode_guidance}\n"
+            f"{special_acknowledgement_guidance}"
             f"{_CHARACTER_CALIBRATION}\n"
             "CONVERSATIONAL PRIORITY: The newest message is a turn in an ongoing dialogue. Use speaker labels and recent context to resolve pronouns, slang follow-ups, short clarifications, corrections, callbacks, and topic pivots.\n"
             "DO NOT FORCE A QUESTION: A response may simply react, tease, answer, or continue the thought.\n"
