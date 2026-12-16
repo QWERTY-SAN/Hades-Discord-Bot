@@ -229,7 +229,11 @@ class GeminiService:
         live_source_instruction: str | None = None,
         acknowledgement_reaction: bool = False,
     ) -> str:
-        mode = conversation_mode(user_message)
+        mode = (
+            "acknowledgement"
+            if acknowledgement_reaction
+            else conversation_mode(user_message)
+        )
         signals = ", ".join(conversation_signals(user_message))
         guidance = fanservice_guidance(user_message)
         continuity_guidance = conversation_continuity_guidance(history, user_message)
