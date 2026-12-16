@@ -219,7 +219,7 @@ def test_startup_429_retries_only_after_explicit_retry_after(monkeypatch):
     asyncio.run(start_with_discord_rate_limit_backoff(client, "test-token"))
 
     assert calls == ["test-token", "test-token"]
-    assert sleeps == [4.0]
+    assert sleeps == [5.0]
     assert client.http.close_calls == 1
     assert client.http.clear_calls == 1
 
