@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import random
 
@@ -525,5 +526,93 @@ async def help_command(ctx: commands.Context) -> None:
     await ctx.reply(embed=info_embed("🌙 Hades — Aether Gazer AI", text), mention_author=False, allowed_mentions=ALLOWED_MENTIONS)
 
 
+def _discord_retry_after(exc: discord.HTTPException) -> float | None:
+    """Return Discord's explicit retry delay, or None when it gave no guidance."""
+    response = getattr(exc, "response", None)
+    headers = getattr(response, "headers", {}) or {}
+
+    for header in ("Retry-After", "retry-after", "X-RateLimit-Reset-After"):
+        raw_value = headers.get(header)
+        if raw_value is not None:
+            try:
+                delay = float(raw_value)
+            except (TypeError, ValueError):
+                continue
+            if delay > 0:
+                return delay
+
+    body = getattr(exc, "text", "")
+    if body:
+        try:
+            payload = json.loads(body)
+        except (TypeError, ValueError):
+            payload = {}
+        if isinstance(payload, dict):
+            try:
+                delay = float(payload.get("retry_after", 0))
+            except (TypeError, ValueError):
+                delay = 0
+            if delay > 0:
+                return delay
+
+    return None
+
+
+async def start_with_discord_rate_limit_backoff(
+    client: HadesBot,
+    token: str,
+) -> None:
+    """Keep a valid Retry-After wait; never hammer Discord after an opaque 429."""
+    while True:
+        try:
+            await client.start(token)
+            return
+        except discord.HTTPException as exc:
+            if exc.status != 429:
+                raise
+
+            retry_after = _discord_retry_after(exc)
+            response = getattr(exc, "response", None)
+            headers = getattr(response, "headers", {}) or {}
+            scope = headers.get("X-RateLimit-Scope", "not provided")
+            global_limit = headers.get("X-RateLimit-Global", "not provided")
+            cf_ray = headers.get("CF-RAY", "not provided")
+
+            record_runtime_metric("discord_login_rate_limits")
+            update_discord_state(ready=False)
+            set_runtime_error("Discord login rate limited (HTTP 429)")
+
+            if retry_after is None:
+                logger.critical(
+                    "Discord rejected login with HTTP 429 but supplied no Retry-After "
+                    "header or retry_after body field (scope=%s, global=%s, cf-ray=%s). "
+                    "This can be a temporary IP-level restriction. Automatic retries "
+                    "are disabled; leaving the web dashboard running to avoid a "
+                    "Render restart loop. Check for other processes sharing this "
+                    "bot token or outbound IP, then restart after the restriction clears.",
+                    scope,
+                    global_limit,
+                    cf_ray,
+                )
+                await asyncio.Event().wait()
+                return
+
+            wait_seconds = max(1.0, retry_after)
+            logger.warning(
+                "Discord login rate limited (HTTP 429, scope=%s, global=%s). "
+                "Retrying once the supplied Retry-After period elapses (%.2fs).",
+                scope,
+                global_limit,
+                wait_seconds,
+            )
+            await asyncio.sleep(wait_seconds + 1.0)
+
+
 def run() -> None:
-    bot.run(SETTINGS.discord_token)
+    async def runner() -> None:
+        try:
+            await start_with_discord_rate_limit_backoff(bot, SETTINGS.discord_token)
+        finally:
+            await bot.close()
+
+    asyncio.run(runner())
