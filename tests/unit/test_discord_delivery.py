@@ -174,7 +174,8 @@ def test_startup_429_without_retry_after_does_not_retry(monkeypatch):
     monkeypatch.setattr(bot_module, "update_discord_state", lambda **kwargs: None)
     monkeypatch.setattr(bot_module, "set_runtime_error", lambda *args: None)
 
-    asyncio.run(start_with_discord_rate_limit_backoff(FailingClient(), "test-token"))
+    client = FailingClient()
+    asyncio.run(start_with_discord_rate_limit_backoff(client, "test-token"))
 
     assert calls == ["test-token"]
     assert held == [True]
