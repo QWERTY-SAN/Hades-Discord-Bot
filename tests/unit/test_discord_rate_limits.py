@@ -1,8 +1,13 @@
 from __future__ import annotations
 
+import asyncio
+from types import SimpleNamespace
+
+import discord
 import pytest
 
 from hades_bot.core.discord_rate_limits import DiscordRateLimitGuard
+from hades_bot.media.media import HadesMedia
 
 
 def make_guard(now: list[float], **overrides) -> DiscordRateLimitGuard:
@@ -116,3 +121,48 @@ def test_shared_scope_without_a_resource_key_falls_back_to_bot_wide():
 
     assert scope == "bot-wide"
     assert guard.remaining("any-channel") > 0
+
+
+def test_explicit_global_header_overrides_shared_scope():
+    now = [100.0]
+    guard = make_guard(now)
+
+    _, scope = guard.open_circuit(
+        scope="shared",
+        retry_after=5.0,
+        resource_key="channel:one",
+        global_limit="true",
+    )
+
+    assert scope == "bot-wide"
+    assert guard.remaining("channel:two") > 0
+
+
+@pytest.mark.parametrize(
+    ("method_name", "collection_name"),
+    [("send_gif", "gifs"), ("send_image", "images")],
+)
+def test_media_delivery_propagates_discord_429(method_name, collection_name):
+    media = HadesMedia()
+    setattr(media, collection_name, ("https://cdn.example/test-media.png",))
+    media._key = lambda message: "test-key"
+    media._cooldown_ready = lambda *args, **kwargs: True
+    media.rng = SimpleNamespace(choice=lambda options: options[0])
+
+    class LimitedChannel:
+        async def send(self, **kwargs):
+            response = SimpleNamespace(
+                status=429,
+                reason="Too Many Requests",
+                headers={"Retry-After": "4"},
+            )
+            raise discord.HTTPException(response, "rate limited")
+
+    message = SimpleNamespace(
+        guild=None,
+        channel=SimpleNamespace(id=10),
+        author=SimpleNamespace(id=20),
+    )
+    with pytest.raises(discord.HTTPException) as raised:
+        asyncio.run(getattr(media, method_name)(LimitedChannel(), message))
+    assert raised.value.status == 429
