@@ -153,11 +153,18 @@ def validate_settings() -> None:
         ("GEMINI_API_KEY", SETTINGS.gemini_api_key),
         ("GROQ_API_KEY", SETTINGS.groq_api_key),
     )
+    missing_messages = {
+        "DISCORD_TOKEN": "Missing DISCORD_TOKEN environment variable.",
+        "GEMINI_API_KEY": "Missing GEMINI_API_KEY environment variable.",
+        "GROQ_API_KEY": (
+            "Missing GROQ_API_KEY environment variable; Groq is required as the final AI fallback."
+        ),
+    }
     for name, value in required_secrets:
         if _is_unconfigured_secret(value):
             raise RuntimeError(
-                f"Missing or placeholder {name}. Put a real value in your local .env file "
-                "or deployment environment, then restart the bot."
+                f"{missing_messages[name]} The value is empty or still a placeholder; "
+                "set a real value in your local .env file or deployment environment."
             )
     if SETTINGS.gemini_model not in FREE_TIER_ELIGIBLE_GEMINI_MODELS:
         allowed = ", ".join(sorted(FREE_TIER_ELIGIBLE_GEMINI_MODELS))
