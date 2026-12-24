@@ -17,7 +17,8 @@ render = (ROOT / "render.yaml").read_text(encoding="utf-8")
 assert callable(main.run)
 assert main.run is not None
 assert callable(validate_settings)
-assert SETTINGS.web_host == "0.0.0.0"
+assert SETTINGS.web_host == "127.0.0.1"
+assert "key: WEB_HOST\n        value: 0.0.0.0" in render
 assert SETTINGS.web_port == 10000
 assert list(inspect.signature(start_web_server).parameters) == ["host", "port"]
 assert "buildCommand: pip install -r requirements.txt" in render
