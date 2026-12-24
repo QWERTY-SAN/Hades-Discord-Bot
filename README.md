@@ -48,6 +48,17 @@ The current release is **2.7.3**. Hades now recognizes playful vocal requests su
 
 A modular Discord AI bot that roleplays as Hades from *Aether Gazer* using Gemini.
 
+## Run locally on Windows
+
+1. Install **Python 3.11**.
+2. Download or clone this repository.
+3. Double-click **`run_local.bat`** from the repository folder.
+
+On first launch, the script creates a `.venv`, installs the required packages, copies `.env.example` to `.env`, and opens the new file in Notepad. Add your real `DISCORD_TOKEN`, `GEMINI_API_KEY`, and `GROQ_API_KEY`, save the file, and press Enter in the launcher. It checks that the required values are not still placeholders before starting the bot. Later launches reuse the environment and start Hades directly.
+
+The dashboard is available at **http://127.0.0.1:10000/** while the bot is running. Press **Ctrl+C** in the launcher window to stop it. Keep `.env` private; it is ignored by Git.
+
+
 ## What is improved in this version
 
 ### Hades character grounding
