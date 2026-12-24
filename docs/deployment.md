@@ -48,23 +48,44 @@ The Gemini model allowlist does not determine a Google project's billing tier. C
 
 ## Local development (Windows)
 
-From the repository root, open Command Prompt or PowerShell and run:
+Install Python 3.11, clone or download the repository, then double-click `run_local.bat` in the project folder.
+
+The launcher performs the local setup for you:
+
+1. Creates the `.venv` virtual environment if it does not exist.
+2. Installs or updates packages from `requirements.txt`.
+3. Creates `.env` from `.env.example` on the first run and opens it in Notepad.
+4. Checks that `DISCORD_TOKEN`, `GEMINI_API_KEY`, and `GROQ_API_KEY` have real values.
+5. Starts `main.py`, including the Discord bot and local dashboard.
+
+Save the three credentials in `.env` and press Enter in the launcher. The launcher checks them again and will not start while they are placeholders. Do not share or commit `.env`.
+
+Open **http://127.0.0.1:10000/** for the dashboard. Use Ctrl+C in the launcher window to stop the bot.
+
+For manual setup on Windows:
 
 ```bat
-py -m venv .venv
-.venv\Scripts\python.exe -m pip install -r requirements.txt pytest
+py -3.11 -m venv .venv
+.venv\Scripts\python.exe -m pip install -r requirements.txt
 copy .env.example .env
-```
-
-Edit `.env` and replace the placeholder values for `DISCORD_TOKEN`, `GEMINI_API_KEY`, and `GROQ_API_KEY`. Then launch the bot:
-
-```bat
 .venv\Scripts\python.exe main.py
 ```
 
-To run the checks locally:
+For Linux/macOS:
+
+```bash
+python3.11 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+cp .env.example .env
+# Edit .env and add the three required credentials.
+python main.py
+```
+
+To run the checks locally after installing pytest:
 
 ```bat
+.venv\Scripts\python.exe -m pip install pytest
 .venv\Scripts\python.exe -m compileall -q .
 .venv\Scripts\python.exe tests\smoke\render_startup_smoke.py
 .venv\Scripts\python.exe -m pytest -q tests\unit
