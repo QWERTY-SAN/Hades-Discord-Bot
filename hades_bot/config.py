@@ -76,6 +76,10 @@ def _float(name: str, default: float) -> float:
         return default
 
 
+def _default_web_host() -> str:
+    return "0.0.0.0" if os.getenv("RENDER") else "127.0.0.1"
+
+
 DISCORD_TOKEN = os.getenv("DISCORD_TOKEN", "").strip()
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 GROQ_API_KEY = os.getenv("GROQ_API_KEY", "").strip()
@@ -129,7 +133,7 @@ SETTINGS = Settings(
     media_image_cooldown_seconds=max(0.0, _float("IMAGE_COOLDOWN_SECONDS", 300.0)),
     media_recent_count=max(1, _int("MEDIA_RECENT_COUNT", 6)),
     media_state_ttl_seconds=max(300.0, _float("MEDIA_STATE_TTL_SECONDS", 7200.0)),
-    web_host=os.getenv("WEB_HOST", "127.0.0.1").strip() or "127.0.0.1",
+    web_host=os.getenv("WEB_HOST", _default_web_host()).strip() or _default_web_host(),
     web_port=max(1, _int("PORT", _int("WEB_PORT", 10000))),
 )
 
