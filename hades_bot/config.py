@@ -51,7 +51,7 @@ class Settings:
     media_image_cooldown_seconds: float = 300.0
     media_recent_count: int = 6
     media_state_ttl_seconds: float = 7200.0
-    web_host: str = "0.0.0.0"
+    web_host: str = "127.0.0.1"
     web_port: int = 10000
 
 
@@ -129,20 +129,32 @@ SETTINGS = Settings(
     media_image_cooldown_seconds=max(0.0, _float("IMAGE_COOLDOWN_SECONDS", 300.0)),
     media_recent_count=max(1, _int("MEDIA_RECENT_COUNT", 6)),
     media_state_ttl_seconds=max(300.0, _float("MEDIA_STATE_TTL_SECONDS", 7200.0)),
-    web_host=os.getenv("WEB_HOST", "0.0.0.0").strip() or "0.0.0.0",
+    web_host=os.getenv("WEB_HOST", "127.0.0.1").strip() or "127.0.0.1",
     web_port=max(1, _int("PORT", _int("WEB_PORT", 10000))),
 )
 
 
+def _is_unconfigured_secret(value: str) -> bool:
+    normalized = value.strip().casefold()
+    return (
+        not normalized
+        or normalized.startswith(("your_", "replace_me", "placeholder_"))
+        or normalized in {"changeme", "change_me", "paste_key_here"}
+    )
+
+
 def validate_settings() -> None:
-    if not SETTINGS.discord_token:
-        raise RuntimeError("Missing DISCORD_TOKEN environment variable.")
-    if not SETTINGS.gemini_api_key:
-        raise RuntimeError("Missing GEMINI_API_KEY environment variable.")
-    if not SETTINGS.groq_api_key:
-        raise RuntimeError(
-            "Missing GROQ_API_KEY environment variable; Groq is required as the final AI fallback."
-        )
+    required_secrets = (
+        ("DISCORD_TOKEN", SETTINGS.discord_token),
+        ("GEMINI_API_KEY", SETTINGS.gemini_api_key),
+        ("GROQ_API_KEY", SETTINGS.groq_api_key),
+    )
+    for name, value in required_secrets:
+        if _is_unconfigured_secret(value):
+            raise RuntimeError(
+                f"Missing or placeholder {name}. Put a real value in your local .env file "
+                "or deployment environment, then restart the bot."
+            )
     if SETTINGS.gemini_model not in FREE_TIER_ELIGIBLE_GEMINI_MODELS:
         allowed = ", ".join(sorted(FREE_TIER_ELIGIBLE_GEMINI_MODELS))
         raise RuntimeError(f"GEMINI_MODEL must be one of the approved Free Tier Lite models: {allowed}.")
