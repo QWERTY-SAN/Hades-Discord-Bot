@@ -8,7 +8,7 @@ render = (ROOT / "render.yaml").read_text(encoding="utf-8")
 readme = (ROOT / "README.md").read_text(encoding="utf-8")
 
 assert "py -3.11" in launcher
-assert "python -m venv .venv" in launcher
+assert "%PY_CMD% -m venv .venv" in launcher
 assert "pip install --disable-pip-version-check -r requirements.txt" in launcher
 assert 'copy /Y ".env.example" ".env"' in launcher
 assert all(key in launcher for key in ("DISCORD_TOKEN", "GEMINI_API_KEY", "GROQ_API_KEY"))
