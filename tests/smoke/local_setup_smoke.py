@@ -15,7 +15,8 @@ assert all(key in launcher for key in ("DISCORD_TOKEN", "GEMINI_API_KEY", "GROQ_
 assert "main.py" in launcher
 assert "WEB_HOST=127.0.0.1" in env_example
 assert "WEB_PORT=10000" in env_example
-assert 'web_host=os.getenv("WEB_HOST", "127.0.0.1")' in config
+assert 'return "0.0.0.0" if os.getenv("RENDER") else "127.0.0.1"' in config
+assert "web_host=os.getenv(\"WEB_HOST\", _default_web_host())" in config
 assert "key: WEB_HOST\n        value: 0.0.0.0" in render
 assert "run_local.bat" in readme
 assert "http://127.0.0.1:10000/" in readme
